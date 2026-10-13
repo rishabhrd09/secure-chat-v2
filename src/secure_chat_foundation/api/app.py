@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hmac
 import json
 import logging
 from collections.abc import AsyncIterator
@@ -10,6 +11,7 @@ from typing import Annotated
 
 import uvicorn
 from fastapi import (
+    Body,
     Depends,
     FastAPI,
     HTTPException,
@@ -34,7 +36,9 @@ from .auth import authenticated_device, issue_device_token
 from .db import create_database_engine, create_session_factory, initialise_database
 from .models import AuditEvent, Device, EncryptedMessage, utc_now
 from .rate_limit import FixedWindowLimiter
+from .retention import purge_content
 from .schemas import (
+    AckRequest,
     AckResponse,
     DeviceRegisterRequest,
     DeviceRegisterResponse,
@@ -44,6 +48,7 @@ from .schemas import (
     PublicBundleResponse,
     StoredEnvelopeResponse,
     WebSocketTicketResponse,
+    envelope_digest,
     envelope_payload_from_row,
 )
 from .tickets import TicketStore
@@ -232,6 +237,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             )
             envelope.session_init.verify(sender_bundle)
 
+        digest = envelope_digest(payload)
         existing = session.scalar(
             select(EncryptedMessage).where(
                 EncryptedMessage.sender_device_id == device.id,
@@ -239,7 +245,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             )
         )
         if existing is not None:
-            same = _same_message(existing, payload)
+            # Compare digests, not ciphertext: delivered rows no longer hold content.
+            same = existing.envelope_sha256 is not None and hmac.compare_digest(
+                existing.envelope_sha256, digest
+            )
             if not same:
                 raise HTTPException(
                     status_code=409,
@@ -261,6 +270,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 if payload.session_init is not None
                 else None
             ),
+            envelope_sha256=digest,
         )
         session.add(row)
         audit(
@@ -301,6 +311,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 .where(
                     EncryptedMessage.recipient_device_id == device.id,
                     EncryptedMessage.acknowledged_at.is_(None),
+                    EncryptedMessage.purged_at.is_(None),
                     EncryptedMessage.id > cursor,
                 )
                 .order_by(EncryptedMessage.id)
@@ -316,6 +327,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         message_id: int,
         request: Request,
         device: AuthenticatedDevice,
+        body: Annotated[AckRequest | None, Body()] = None,
     ) -> AckResponse:
         limit(request, f"ack:{device.id}")
         session: Session = request.state.db
@@ -333,11 +345,17 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             session.commit()
             raise HTTPException(status_code=403, detail="message is not addressed to this device")
         if row.acknowledged_at is None:
-            row.acknowledged_at = utc_now()
+            ack = body or AckRequest()
+            now = utc_now()
+            row.acknowledged_at = now
+            # The recipient has the message (or has rejected it): drop the content.
+            purge_content(row, disposition=ack.disposition, now=now)
             audit(
                 session,
                 event_type="message_ack",
-                outcome="success",
+                outcome=(
+                    "delivered" if ack.disposition == "delivered" else f"rejected:{ack.reason}"
+                ),
                 actor_device_id=device.id,
                 resource_id=str(message_id),
             )
@@ -385,26 +403,6 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             await app.state.connections.disconnect(device_id, websocket)
 
     return app
-
-
-def _same_message(row: EncryptedMessage, payload: MessageCreateRequest) -> bool:
-    init_json = (
-        json.dumps(payload.session_init.model_dump(), sort_keys=True)
-        if payload.session_init is not None
-        else None
-    )
-    return all(
-        [
-            row.version == payload.version,
-            row.session_id == payload.session_id,
-            row.sender_device_id == payload.sender_device_id,
-            row.recipient_device_id == payload.recipient_device_id,
-            row.message_number == payload.message_number,
-            row.nonce_b64 == payload.nonce_b64,
-            row.ciphertext_b64 == payload.ciphertext_b64,
-            row.session_init_json == init_json,
-        ]
-    )
 
 
 def main() -> None:

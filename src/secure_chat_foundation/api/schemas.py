@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 import re
 from datetime import datetime
 from typing import Any
@@ -11,6 +13,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 from secure_chat_foundation.crypto.encoding import EncodingError, b64decode
 from secure_chat_foundation.crypto.identity import PublicBundle
 from secure_chat_foundation.crypto.session import EncryptedEnvelope, SessionInit
+from secure_chat_foundation.dispositions import Disposition, RejectReason
 
 DEVICE_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{2,63}$")
 
@@ -120,6 +123,21 @@ class InboxResponse(StrictModel):
     next_cursor: int
 
 
+class AckRequest(StrictModel):
+    """Optional ack body; an empty body means the message was delivered."""
+
+    disposition: Disposition = "delivered"
+    reason: RejectReason | None = None
+
+    @model_validator(mode="after")
+    def validate_reason(self) -> AckRequest:
+        if self.disposition == "rejected" and self.reason is None:
+            raise ValueError("a rejected message needs a reason")
+        if self.disposition == "delivered" and self.reason is not None:
+            raise ValueError("a delivered message must not carry a rejection reason")
+        return self
+
+
 class AckResponse(StrictModel):
     message_id: int
     acknowledged: bool
@@ -134,9 +152,15 @@ class ErrorResponse(StrictModel):
     detail: str
 
 
-def envelope_payload_from_row(row: Any) -> dict[str, Any]:
-    import json
+def envelope_digest(payload: MessageCreateRequest) -> str:
+    """SHA-256 over the canonical envelope, used for idempotent retries."""
+    canonical = json.dumps(
+        payload.model_dump(exclude_none=True), sort_keys=True, separators=(",", ":")
+    )
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
+
+def envelope_payload_from_row(row: Any) -> dict[str, Any]:
     body: dict[str, Any] = {
         "message_id": row.id,
         "version": row.version,

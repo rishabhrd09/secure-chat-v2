@@ -15,6 +15,10 @@ class Settings:
     inbox_page_size: int = 100
     rate_limit_requests: int = 120
     rate_limit_window_seconds: int = 60
+    # Undelivered ciphertext is purged after this many days (secure-chat-admin purge).
+    undelivered_ttl_days: int = 30
+    # Content-free tombstones keep retries idempotent; they are deleted after this.
+    tombstone_ttl_days: int = 90
 
     @classmethod
     def from_env(cls) -> Settings:
@@ -41,4 +45,6 @@ class Settings:
             rate_limit_window_seconds=int(
                 os.getenv("SECURE_CHAT_RATE_LIMIT_WINDOW_SECONDS", "60")
             ),
+            undelivered_ttl_days=int(os.getenv("SECURE_CHAT_UNDELIVERED_TTL_DAYS", "30")),
+            tombstone_ttl_days=int(os.getenv("SECURE_CHAT_TOMBSTONE_TTL_DAYS", "90")),
         )

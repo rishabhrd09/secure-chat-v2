@@ -8,6 +8,7 @@ import httpx
 
 from secure_chat_foundation.crypto.identity import PublicBundle
 from secure_chat_foundation.crypto.session import EncryptedEnvelope
+from secure_chat_foundation.dispositions import Disposition, RejectReason
 
 REQUEST_TIMEOUT_SECONDS = 10
 
@@ -73,10 +74,20 @@ class RelayClient:
         _raise(response)
         return dict(response.json())
 
-    def ack(self, server_message_id: int) -> None:
+    def ack(
+        self,
+        server_message_id: int,
+        *,
+        disposition: Disposition = "delivered",
+        reason: RejectReason | None = None,
+    ) -> None:
+        body: dict[str, str] = {"disposition": disposition}
+        if reason is not None:
+            body["reason"] = reason
         response = self._http.post(
             f"{self.server_url}/v1/messages/{server_message_id}/ack",
             headers=self._headers(),
+            json=body,
             timeout=REQUEST_TIMEOUT_SECONDS,
         )
         _raise(response)

@@ -56,11 +56,18 @@ class EncryptedMessage(Base):
         ForeignKey("devices.id"), nullable=False, index=True
     )
     message_number: Mapped[int] = mapped_column(Integer, nullable=False)
-    nonce_b64: Mapped[str] = mapped_column(String(32), nullable=False)
-    ciphertext_b64: Mapped[str] = mapped_column(Text, nullable=False)
+    # Content columns are nulled once the message is delivered, rejected or expired.
+    nonce_b64: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    ciphertext_b64: Mapped[str | None] = mapped_column(Text, nullable=True)
     session_init_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # SHA-256 of the canonical envelope; keeps idempotency working after the purge.
+    envelope_sha256: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    disposition: Mapped[str | None] = mapped_column(String(32), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
     acknowledged_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    purged_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True, index=True
+    )
 
 
 class AuditEvent(Base):

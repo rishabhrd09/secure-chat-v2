@@ -31,6 +31,7 @@ dev = [
 
 [project.scripts]
 secure-chat-api = "secure_chat_foundation.api.app:main"
+secure-chat-admin = "secure_chat_foundation.api.admin:main"
 secure-chat-client = "secure_chat_foundation.client.cli:main"
 secure-chat-tls = "secure_chat_foundation.tls_lab.cli:main"
 
