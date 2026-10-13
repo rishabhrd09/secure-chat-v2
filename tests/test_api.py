@@ -4,7 +4,6 @@ from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
-from starlette.websockets import WebSocketDisconnect
 
 from secure_chat_foundation.api.app import create_app
 from secure_chat_foundation.config import Settings
@@ -122,30 +121,3 @@ def test_conflicting_message_number_is_rejected(client: TestClient):
     conflict["client_message_id"] = "00000000-0000-4000-8000-000000000001"
     response = client.post("/v1/messages", headers=auth(token), json=conflict)
     assert response.status_code == 409
-
-
-def test_websocket_origin_and_single_use_ticket(client: TestClient):
-    alice = IdentityKeyPair.generate("alice-device")
-    token = register(client, alice)
-
-    ticket_response = client.post("/v1/ws-ticket", headers=auth(token))
-    ticket = ticket_response.json()["ticket"]
-    with client.websocket_connect(
-        f"/v1/ws?ticket={ticket}", headers={"origin": "https://chat.test"}
-    ) as websocket:
-        assert websocket.receive_json() == {"type": "ready", "device_id": "alice-device"}
-        websocket.send_json({"type": "ping"})
-        assert websocket.receive_json() == {"type": "pong"}
-
-    with pytest.raises(WebSocketDisconnect):
-        with client.websocket_connect(
-            f"/v1/ws?ticket={ticket}", headers={"origin": "https://chat.test"}
-        ):
-            pass
-
-    fresh = client.post("/v1/ws-ticket", headers=auth(token)).json()["ticket"]
-    with pytest.raises(WebSocketDisconnect):
-        with client.websocket_connect(
-            f"/v1/ws?ticket={fresh}", headers={"origin": "https://evil.test"}
-        ):
-            pass

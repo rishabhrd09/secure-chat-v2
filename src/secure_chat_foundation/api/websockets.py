@@ -12,8 +12,8 @@ class ConnectionManager:
         self._connections: dict[str, set[WebSocket]] = {}
         self._lock = asyncio.Lock()
 
-    async def connect(self, device_id: str, websocket: WebSocket) -> None:
-        await websocket.accept()
+    async def register(self, device_id: str, websocket: WebSocket) -> None:
+        """Track an accepted, authenticated socket for notifications."""
         async with self._lock:
             self._connections.setdefault(device_id, set()).add(websocket)
 

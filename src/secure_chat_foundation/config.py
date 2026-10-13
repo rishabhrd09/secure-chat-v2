@@ -11,6 +11,8 @@ class Settings:
     database_url: str = "sqlite:///./secure_chat.db"
     allowed_origins: tuple[str, ...] = ("http://localhost:8000",)
     websocket_ticket_ttl_seconds: int = 60
+    # A new socket must send its auth frame within this many seconds.
+    websocket_auth_timeout_seconds: float = 5.0
     max_ciphertext_bytes: int = 128 * 1024
     inbox_page_size: int = 100
     rate_limit_requests: int = 120
@@ -36,6 +38,9 @@ class Settings:
             allowed_origins=origins,
             websocket_ticket_ttl_seconds=int(
                 os.getenv("SECURE_CHAT_WS_TICKET_TTL", "60")
+            ),
+            websocket_auth_timeout_seconds=float(
+                os.getenv("SECURE_CHAT_WS_AUTH_TIMEOUT", "5")
             ),
             max_ciphertext_bytes=int(
                 os.getenv("SECURE_CHAT_MAX_CIPHERTEXT_BYTES", str(128 * 1024))

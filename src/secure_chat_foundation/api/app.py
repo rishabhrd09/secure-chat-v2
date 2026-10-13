@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import hmac
 import json
 import logging
@@ -59,7 +60,7 @@ LOGGER = logging.getLogger("secure_chat_foundation.api")
 AuthenticatedDevice = Annotated[Device, Depends(authenticated_device)]
 InboxCursor = Annotated[int, Query(ge=0)]
 InboxLimit = Annotated[int, Query(alias="limit", ge=1, le=100)]
-WebSocketTicket = Annotated[str, Query()]
+MAX_TICKET_LENGTH = 128
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -375,19 +376,26 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         )
 
     @app.websocket("/v1/ws")
-    async def websocket_endpoint(
-        websocket: WebSocket,
-        ticket: WebSocketTicket,
-    ) -> None:
+    async def websocket_endpoint(websocket: WebSocket) -> None:
         origin = websocket.headers.get("origin")
         if chosen.allowed_origins and origin not in chosen.allowed_origins:
             await websocket.close(code=1008, reason="origin not allowed")
             return
-        device_id = app.state.tickets.consume(ticket)
-        if device_id is None:
-            await websocket.close(code=1008, reason="invalid or expired ticket")
+        if "ticket" in websocket.query_params:
+            # Tickets in URLs end up in proxy logs, access logs and browser history.
+            await websocket.close(code=1008, reason="send the ticket in the first frame")
             return
-        await app.state.connections.connect(device_id, websocket)
+        client_ip = websocket.client.host if websocket.client else "unknown"
+        try:
+            app.state.limiter.check(f"{client_ip}:ws-connect")
+        except HTTPException:
+            await websocket.close(code=1008, reason="rate limit exceeded")
+            return
+        await websocket.accept()
+        device_id = await _authenticate_first_frame(websocket)
+        if device_id is None:
+            return
+        await app.state.connections.register(device_id, websocket)
         try:
             await websocket.send_json({"type": "ready", "device_id": device_id})
             while True:
@@ -401,6 +409,31 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             return
         finally:
             await app.state.connections.disconnect(device_id, websocket)
+
+    async def _authenticate_first_frame(websocket: WebSocket) -> str | None:
+        """Read {"type": "auth", "ticket": ...} within the timeout; close on anything else."""
+        try:
+            frame = await asyncio.wait_for(
+                websocket.receive_json(), timeout=chosen.websocket_auth_timeout_seconds
+            )
+        except WebSocketDisconnect:
+            return None
+        except (TimeoutError, ValueError, KeyError, TypeError):
+            await websocket.close(code=1008, reason="authentication required")
+            return None
+        ticket = frame.get("ticket") if isinstance(frame, dict) else None
+        if (
+            not isinstance(frame, dict)
+            or frame.get("type") != "auth"
+            or not isinstance(ticket, str)
+            or not 0 < len(ticket) <= MAX_TICKET_LENGTH
+        ):
+            await websocket.close(code=1008, reason="invalid authentication frame")
+            return None
+        device_id: str | None = app.state.tickets.consume(ticket)
+        if device_id is None:
+            await websocket.close(code=1008, reason="invalid or expired ticket")
+        return device_id
 
     return app
 

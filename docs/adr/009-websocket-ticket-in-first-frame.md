@@ -1,0 +1,9 @@
+# ADR-009: Send the WebSocket ticket in the first frame, not the URL
+
+**Status:** Accepted (v2)
+
+Browsers cannot set an `Authorization` header on a WebSocket handshake, so v1 used a short-lived, single-use ticket in the query string (`/v1/ws?ticket=...`). Query strings are routinely written to reverse-proxy and access logs, monitoring tools and browser history. Anyone who can read those logs within the ticket's lifetime can open a socket as that device.
+
+Clients now connect to `/v1/ws` with no credentials. The relay checks `Origin` (against cross-site WebSocket hijacking) and a per-IP connection limit, accepts the socket, and requires `{"type": "auth", "ticket": "..."}` as the first frame within `SECURE_CHAT_WS_AUTH_TIMEOUT` (5 s). The ticket is single-use and expires after 60 s. A ticket in the URL, a missing or malformed auth frame, or a reused or expired ticket closes the socket with code 1008. The socket still only carries `message_available` hints; messages are fetched over authenticated REST.
+
+Limits: an unauthenticated socket is held open for up to the auth timeout, which the per-IP limit bounds. TLS (WSS) is still required to protect the frame in transit.
