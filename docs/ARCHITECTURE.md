@@ -1,5 +1,7 @@
 # Architecture and request flow
 
+> Visual version: [`DIAGRAMS.md`](DIAGRAMS.md) (architecture, message flow, crypto pipelines, inbox decisions, WebSocket sign-in, revocation, message lifecycle, module graph, roadmap).
+
 ## Trust boundary
 
 ```text

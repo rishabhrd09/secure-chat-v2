@@ -201,13 +201,14 @@ docs/                 threat model, claims, roadmap, ADRs 001–011
 
 ## Documentation order
 
-1. [`docs/V2_ROADMAP.md`](docs/V2_ROADMAP.md): plan and Phase 0 evidence
-2. [`docs/THREAT_MODEL.md`](docs/THREAT_MODEL.md): including the "what if X is compromised" table
-3. [`docs/SECURITY_CLAIMS_AND_LIMITATIONS.md`](docs/SECURITY_CLAIMS_AND_LIMITATIONS.md)
-4. [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)
-5. [`docs/adr/`](docs/adr/): decisions 001–011, including [ADR-011](docs/adr/011-thesis-anonymous-credential-lessons.md) on the M.Tech thesis
-6. [`docs/LEGACY_AUDIT.md`](docs/LEGACY_AUDIT.md) and [`REFACTOR_SUMMARY.md`](REFACTOR_SUMMARY.md): how v1 came from the 2022 college project
-7. [`CHANGELOG.md`](CHANGELOG.md)
+1. [`docs/DIAGRAMS.md`](docs/DIAGRAMS.md): the whole system in nine diagrams
+2. [`docs/V2_ROADMAP.md`](docs/V2_ROADMAP.md): plan and Phase 0 evidence
+3. [`docs/THREAT_MODEL.md`](docs/THREAT_MODEL.md): including the "what if X is compromised" table
+4. [`docs/SECURITY_CLAIMS_AND_LIMITATIONS.md`](docs/SECURITY_CLAIMS_AND_LIMITATIONS.md)
+5. [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)
+6. [`docs/adr/`](docs/adr/): decisions 001–011, including [ADR-011](docs/adr/011-thesis-anonymous-credential-lessons.md) on the M.Tech thesis
+7. [`docs/LEGACY_AUDIT.md`](docs/LEGACY_AUDIT.md) and [`REFACTOR_SUMMARY.md`](REFACTOR_SUMMARY.md): how v1 came from the 2022 college project
+8. [`CHANGELOG.md`](CHANGELOG.md)
 
 ## License
 
