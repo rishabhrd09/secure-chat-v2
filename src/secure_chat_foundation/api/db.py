@@ -14,6 +14,7 @@ from .models import Base
 # database is refused at startup instead of failing later on a missing column.
 V2_REQUIRED_COLUMNS: dict[str, frozenset[str]] = {
     "encrypted_messages": frozenset({"envelope_sha256", "disposition", "purged_at"}),
+    "devices": frozenset({"revoked_at", "revoked_reason"}),
 }
 
 

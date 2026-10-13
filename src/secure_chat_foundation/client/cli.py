@@ -12,7 +12,7 @@ from collections import Counter
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import httpx
 
@@ -28,17 +28,25 @@ from secure_chat_foundation.crypto.session import (
 )
 from secure_chat_foundation.dispositions import RejectReason
 
-from .api_client import RelayClient
+from .api_client import DeviceRevoked, RelayClient
 from .store import LocalState, QuarantineRecord, StateFile, migrate_plaintext_state
 
 DEFAULT_STATE = Path(".secure-chat-client.json")
-PASSPHRASE_ENV = "SECURE_CHAT_PASSPHRASE"  # noqa: S105 - variable name, not a secret
+# The name of an environment variable, not a secret value.
+PASSPHRASE_ENV = "SECURE_CHAT_PASSPHRASE"  # noqa: S105  # nosec B105
 INBOX_PAGE_SIZE = 100
 MAX_INBOX_PAGES = 50
 
 
 class PeerKeyChanged(RuntimeError):
     """The directory returned a different key than the one pinned for a peer."""
+
+
+class PeerRevoked(RuntimeError):
+    """The relay reports that a peer device has been revoked."""
+
+
+PeerStatus = PublicBundle | Literal["held", "revoked"]
 
 
 @dataclass
@@ -86,6 +94,11 @@ def build_parser() -> argparse.ArgumentParser:
     )
     subparsers.add_parser("sync", help="download, decrypt, display, and acknowledge messages")
     subparsers.add_parser("quarantine", help="list rejected messages (no content is kept)")
+    revoke_parser = subparsers.add_parser(
+        "revoke", help="permanently revoke this device (for example before disposal)"
+    )
+    revoke_parser.add_argument("--reason", choices=("retired", "compromised"), default="retired")
+    revoke_parser.add_argument("--yes", action="store_true", help="confirm the revocation")
     subparsers.add_parser("status", help="show non-secret local state summary")
     return parser
 
@@ -133,6 +146,8 @@ def main(argv: list[str] | None = None) -> None:
             sync_messages(state, store)
         elif args.command == "quarantine":
             show_quarantine(state)
+        elif args.command == "revoke":
+            revoke_device(state, store, reason=args.reason, confirmed=args.yes)
         elif args.command == "status":
             show_status(state)
     except (FileNotFoundError, FileExistsError, ValueError, RuntimeError) as exc:
@@ -164,8 +179,18 @@ def fetch_and_pin(
     accept_key_change: bool = False,
     http: httpx.Client | None = None,
 ) -> PublicBundle:
+    if peer_device_id in state.revoked_peers:
+        raise PeerRevoked(
+            f"peer {peer_device_id} has been revoked; do not send to or trust it"
+        )
     client = relay_for(state, http=http)
-    fetched = client.get_bundle(peer_device_id)
+    try:
+        fetched = client.get_bundle(peer_device_id)
+    except DeviceRevoked as exc:
+        _mark_peer_revoked(state, peer_device_id)
+        raise PeerRevoked(
+            f"peer {peer_device_id} has been revoked; do not send to or trust it"
+        ) from exc
     fetched.verify_self_signature()
     pinned = state.pinned_peers.get(peer_device_id)
     if pinned is not None and pinned.as_dict() != fetched.as_dict():
@@ -181,6 +206,18 @@ def fetch_and_pin(
         state.active_session_by_peer.pop(peer_device_id, None)
     state.pinned_peers[peer_device_id] = fetched
     return fetched
+
+
+def _mark_peer_revoked(state: LocalState, peer_device_id: str) -> None:
+    state.revoked_peers.setdefault(peer_device_id, _now_iso())
+    for session_id, session in list(state.sessions.items()):
+        if session.peer_device_id == peer_device_id:
+            state.sessions.pop(session_id, None)
+    state.active_session_by_peer.pop(peer_device_id, None)
+
+
+def _now_iso() -> str:
+    return datetime.now(UTC).isoformat(timespec="seconds")
 
 
 def print_safety_number(state: LocalState, peer: PublicBundle) -> None:
@@ -199,7 +236,12 @@ def flush_outbox(
         return
     client = relay_for(state, http=http)
     for envelope in list(state.outbox):
-        client.send(envelope)
+        try:
+            client.send(envelope)
+        except DeviceRevoked:
+            # The recipient was revoked; this envelope can never be delivered.
+            _mark_peer_revoked(state, envelope.recipient_device_id)
+            print(f"dropped a queued message to revoked device {envelope.recipient_device_id}")
         state.outbox.remove(envelope)
         store.save(state)
 
@@ -214,12 +256,16 @@ def send_message(
     http: httpx.Client | None = None,
 ) -> None:
     flush_outbox(state, store, http=http)
-    peer = fetch_and_pin(
-        state,
-        peer_device_id,
-        accept_key_change=accept_key_change,
-        http=http,
-    )
+    try:
+        peer = fetch_and_pin(
+            state,
+            peer_device_id,
+            accept_key_change=accept_key_change,
+            http=http,
+        )
+    except PeerRevoked:
+        store.save(state)
+        raise
     session_id = state.active_session_by_peer.get(peer_device_id)
     session = state.sessions.get(session_id) if session_id else None
     if session is None:
@@ -253,7 +299,7 @@ def sync_messages(
     """
     client = relay_for(state, http=http)
     report = SyncReport()
-    peers: dict[str, PublicBundle | None] = {}  # None marks a held (key-changed) peer
+    peers: dict[str, PeerStatus] = {}
     cursor = 0
     for _page in range(MAX_INBOX_PAGES):
         page = client.inbox(cursor=cursor, limit=INBOX_PAGE_SIZE)
@@ -275,7 +321,7 @@ def _process_inbox_message(
     store: StateFile,
     client: RelayClient,
     raw: dict[str, Any],
-    peers: dict[str, PublicBundle | None],
+    peers: dict[str, PeerStatus],
     report: SyncReport,
     http: httpx.Client | None,
 ) -> None:
@@ -298,10 +344,16 @@ def _process_inbox_message(
         try:
             peers[sender] = fetch_and_pin(state, sender, http=http)
         except PeerKeyChanged:
-            peers[sender] = None
+            peers[sender] = "held"
+        except PeerRevoked:
+            peers[sender] = "revoked"
     peer = peers[sender]
-    if peer is None:
-        report.held.append((server_message_id, sender))
+    if isinstance(peer, str):
+        if peer == "held":
+            report.held.append((server_message_id, sender))
+        else:
+            # Revocation may mean the device was compromised: do not show its messages.
+            _quarantine(state, store, client, raw, server_message_id, "sender_revoked", report)
         return
 
     session = state.sessions.get(envelope.session_id)
@@ -360,7 +412,7 @@ def _quarantine(
         message_number=number if isinstance(number, int) else None,
         reason=reason,
         envelope_sha256=_raw_envelope_digest(raw),
-        quarantined_at=datetime.now(UTC).isoformat(timespec="seconds"),
+        quarantined_at=_now_iso(),
     )
     state.add_quarantine(record)
     store.save(state)
@@ -399,6 +451,32 @@ def _print_sync_summary(report: SyncReport) -> None:
         print("more messages are waiting; run sync again")
 
 
+def revoke_device(
+    state: LocalState,
+    store: StateFile,
+    *,
+    reason: str,
+    confirmed: bool,
+    http: httpx.Client | None = None,
+) -> None:
+    """Revoke this device at the relay.  Permanent: the device ID cannot be reused."""
+    if not confirmed:
+        raise RuntimeError(
+            "revocation is permanent: this device's token stops working and its ID can "
+            "never be registered again. Rerun with --yes to confirm"
+        )
+    client = relay_for(state, http=http)
+    result = client.revoke_self(reason)
+    state.revoked_at = _now_iso()
+    state.bearer_token = None
+    state.outbox.clear()
+    store.save(state)
+    print(
+        f"revoked {state.identity.device_id}; the relay purged "
+        f"{result.get('purged_messages', 0)} queued message(s)"
+    )
+
+
 def show_quarantine(state: LocalState) -> None:
     if not state.quarantine:
         print("no quarantined messages")
@@ -419,6 +497,10 @@ def show_status(state: LocalState) -> None:
     print(f"pending outbox envelopes: {len(state.outbox)}")
     print(f"delivered-message keys retained: {len(state.processed_message_keys)}")
     print(f"quarantined messages: {len(state.quarantine)}")
+    if state.revoked_peers:
+        print(f"revoked peers: {', '.join(sorted(state.revoked_peers))}")
+    if state.revoked_at:
+        print(f"this device was revoked at {state.revoked_at}")
 
 
 def read_passphrase(*, confirm: bool) -> str:
@@ -435,6 +517,10 @@ def read_passphrase(*, confirm: bool) -> str:
 
 
 def relay_for(state: LocalState, *, http: httpx.Client | None = None) -> RelayClient:
+    if state.revoked_at:
+        raise RuntimeError(
+            f"this device was revoked at {state.revoked_at}; create a new device with init"
+        )
     if not state.server_url or not state.bearer_token:
         raise RuntimeError("device is not registered; run register first")
     return RelayClient(state.server_url, state.bearer_token, http=http)

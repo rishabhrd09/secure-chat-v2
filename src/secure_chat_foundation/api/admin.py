@@ -11,7 +11,9 @@ import argparse
 from secure_chat_foundation.config import Settings
 
 from .db import create_database_engine, create_session_factory, initialise_database
+from .models import Device
 from .retention import purge_expired
+from .revocation import OPERATOR_REASONS, revoke_device
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -25,6 +27,11 @@ def build_parser() -> argparse.ArgumentParser:
     )
     purge.add_argument("--undelivered-ttl-days", type=_positive_int, default=None)
     purge.add_argument("--tombstone-ttl-days", type=_positive_int, default=None)
+    revoke = subparsers.add_parser(
+        "revoke-device", help="revoke a lost or compromised device (permanent)"
+    )
+    revoke.add_argument("device_id")
+    revoke.add_argument("--reason", choices=OPERATOR_REASONS, required=True)
     return parser
 
 
@@ -61,6 +68,18 @@ def main(argv: list[str] | None = None) -> None:
                 f"expired undelivered messages: {result.expired_undelivered}; "
                 f"deleted tombstones: {result.deleted_tombstones}"
             )
+        elif args.command == "revoke-device":
+            with factory() as session:
+                device = session.get(Device, args.device_id)
+                if device is None:
+                    raise SystemExit(f"error: no device {args.device_id!r}")
+                if device.revoked:
+                    print(f"{args.device_id} was already revoked ({device.revoked_reason})")
+                    return
+                purged = revoke_device(
+                    session, device, revoked_by="operator", reason=args.reason
+                )
+            print(f"revoked {args.device_id}; purged {purged} queued message(s)")
     finally:
         engine.dispose()
 

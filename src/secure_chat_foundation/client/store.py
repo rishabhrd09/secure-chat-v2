@@ -87,6 +87,10 @@ class LocalState:
     # bound into the AEAD associated data; relay-assigned IDs are not trusted.
     processed_message_keys: list[str] = field(default_factory=list)
     quarantine: list[QuarantineRecord] = field(default_factory=list)
+    # Set once this device has revoked itself; the state is then read-only history.
+    revoked_at: str | None = None
+    # Peers the relay reported as revoked: peer device ID -> when we learned it.
+    revoked_peers: dict[str, str] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -107,6 +111,8 @@ class LocalState:
             "quarantine": [
                 record.to_dict() for record in self.quarantine[-MAX_QUARANTINE_RECORDS:]
             ],
+            "revoked_at": self.revoked_at,
+            "revoked_peers": dict(sorted(self.revoked_peers.items())),
         }
 
     @classmethod
@@ -142,6 +148,10 @@ class LocalState:
                 QuarantineRecord.from_dict(dict(record))
                 for record in list(value.get("quarantine", []))
             ],
+            revoked_at=_optional_str(value.get("revoked_at")),
+            revoked_peers={
+                str(peer): str(seen) for peer, seen in dict(value.get("revoked_peers", {})).items()
+            },
         )
 
     def is_processed(self, message_key: str) -> bool:

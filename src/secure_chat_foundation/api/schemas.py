@@ -6,7 +6,7 @@ import hashlib
 import json
 import re
 from datetime import datetime
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
@@ -141,6 +141,16 @@ class AckRequest(StrictModel):
 class AckResponse(StrictModel):
     message_id: int
     acknowledged: bool
+
+
+class RevokeRequest(StrictModel):
+    reason: Literal["retired", "compromised"] = "retired"
+
+
+class RevokeResponse(StrictModel):
+    device_id: str
+    revoked: bool
+    purged_messages: int
 
 
 class WebSocketTicketResponse(StrictModel):

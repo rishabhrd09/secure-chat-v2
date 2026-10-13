@@ -1,0 +1,20 @@
+# ADR-010: Make device revocation real
+
+**Status:** Accepted (v2)
+
+v1 had a `revoked` column that authentication honoured, but nothing could set it, so a lost or compromised device could not be cut off.
+
+Revocation now has two paths, both through one function:
+- **Self-revocation:** `POST /v1/devices/me/revoke` (`secure-chat-client revoke --yes`, reason `retired` or `compromised`).
+- **Operator revocation:** `secure-chat-admin revoke-device <id> --reason lost|compromised|retired|policy`, for a device that is no longer in the owner's hands.
+
+Revoking a device:
+- makes its bearer token fail immediately;
+- closes its open WebSockets (self path);
+- purges ciphertext still queued for it (disposition `recipient_revoked`);
+- writes an audit event (`self:<reason>` or `operator:<reason>`);
+- reserves the device ID permanently, so it cannot be registered again by anyone.
+
+The bundle lookup and sends to that device return **410 Gone**, so peers can tell "revoked" from "unknown". The client records revoked peers, drops their sessions, refuses to send to them, and drops outbox envelopes addressed to them. Messages a revoked device had already queued are quarantined as `sender_revoked` rather than shown, because revocation may mean the device was compromised.
+
+Limits: without user accounts, the operator path is the only way to revoke a device you no longer hold. Account-based revocation and new-device alerts are planned for the identity phase. Revocation status is public, which is acceptable because device IDs and bundles already are.

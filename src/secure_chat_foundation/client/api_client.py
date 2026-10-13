@@ -13,6 +13,10 @@ from secure_chat_foundation.dispositions import Disposition, RejectReason
 REQUEST_TIMEOUT_SECONDS = 10
 
 
+class DeviceRevoked(RuntimeError):
+    """The relay reports (HTTP 410) that a device has been revoked."""
+
+
 class RelayClient:
     """Thin wrapper over the relay's REST API.
 
@@ -54,6 +58,16 @@ class RelayClient:
         _raise(response)
         return PublicBundle.from_dict(dict(response.json()))
 
+    def revoke_self(self, reason: str) -> dict[str, Any]:
+        response = self._http.post(
+            f"{self.server_url}/v1/devices/me/revoke",
+            headers=self._headers(),
+            json={"reason": reason},
+            timeout=REQUEST_TIMEOUT_SECONDS,
+        )
+        _raise(response)
+        return dict(response.json())
+
     def send(self, envelope: EncryptedEnvelope) -> dict[str, Any]:
         response = self._http.post(
             f"{self.server_url}/v1/messages",
@@ -94,14 +108,18 @@ class RelayClient:
 
 
 def _raise(response: httpx.Response) -> None:
+    if response.status_code == 410:
+        raise DeviceRevoked(f"relay reports the device has been revoked: {_detail(response)}")
     try:
         response.raise_for_status()
     except httpx.HTTPStatusError as exc:
-        detail = response.text
-        try:
-            detail = str(response.json().get("detail", detail))
-        except ValueError:
-            detail = response.text
         raise RuntimeError(
-            f"relay request failed ({response.status_code}): {detail}"
+            f"relay request failed ({response.status_code}): {_detail(response)}"
         ) from exc
+
+
+def _detail(response: httpx.Response) -> str:
+    try:
+        return str(response.json().get("detail", response.text))
+    except ValueError:
+        return response.text

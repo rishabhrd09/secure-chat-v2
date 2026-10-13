@@ -26,6 +26,16 @@ class ConnectionManager:
             if not connections:
                 self._connections.pop(device_id, None)
 
+    async def close_device(self, device_id: str, *, reason: str) -> None:
+        """Close every socket of a device, for example after revocation."""
+        async with self._lock:
+            targets = list(self._connections.pop(device_id, set()))
+        for websocket in targets:
+            try:
+                await websocket.close(code=1008, reason=reason)
+            except RuntimeError:
+                pass
+
     async def notify(self, device_id: str, payload: dict[str, object]) -> None:
         async with self._lock:
             targets = list(self._connections.get(device_id, set()))

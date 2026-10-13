@@ -20,6 +20,7 @@ RejectReason = Literal[
     "envelope_mismatch",
     "replay",
     "skip_limit",
+    "sender_revoked",
 ]
 
 REJECT_REASONS: tuple[str, ...] = get_args(RejectReason)

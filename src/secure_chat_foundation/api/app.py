@@ -38,6 +38,7 @@ from .db import create_database_engine, create_session_factory, initialise_datab
 from .models import AuditEvent, Device, EncryptedMessage, utc_now
 from .rate_limit import FixedWindowLimiter
 from .retention import purge_content
+from .revocation import revoke_device
 from .schemas import (
     AckRequest,
     AckResponse,
@@ -47,6 +48,8 @@ from .schemas import (
     MessageAcceptedResponse,
     MessageCreateRequest,
     PublicBundleResponse,
+    RevokeRequest,
+    RevokeResponse,
     StoredEnvelopeResponse,
     WebSocketTicketResponse,
     envelope_digest,
@@ -175,14 +178,29 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         limit(request, "bundle")
         session: Session = request.state.db
         device = session.get(Device, device_id)
-        if device is None or device.revoked:
+        if device is None:
             raise HTTPException(status_code=404, detail="device bundle not found")
+        if device.revoked:
+            raise HTTPException(status_code=410, detail="device has been revoked")
         return PublicBundleResponse(
             device_id=device.id,
             agreement_public_key_b64=device.agreement_public_key_b64,
             signing_public_key_b64=device.signing_public_key_b64,
             bundle_signature_b64=device.bundle_signature_b64,
         )
+
+    @app.post("/v1/devices/me/revoke", response_model=RevokeResponse)
+    async def revoke_me(
+        request: Request,
+        device: AuthenticatedDevice,
+        body: Annotated[RevokeRequest | None, Body()] = None,
+    ) -> RevokeResponse:
+        limit(request, f"revoke:{device.id}")
+        session: Session = request.state.db
+        reason = (body or RevokeRequest()).reason
+        purged = revoke_device(session, device, revoked_by="self", reason=reason)
+        await app.state.connections.close_device(device.id, reason="device revoked")
+        return RevokeResponse(device_id=device.id, revoked=True, purged_messages=purged)
 
     @app.post(
         "/v1/messages",
@@ -209,8 +227,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 detail="sender does not match authenticated device",
             )
         recipient = session.get(Device, payload.recipient_device_id)
-        if recipient is None or recipient.revoked:
+        if recipient is None:
             raise HTTPException(status_code=404, detail="recipient device not found")
+        if recipient.revoked:
+            raise HTTPException(status_code=410, detail="recipient device has been revoked")
         if payload.recipient_device_id == device.id:
             raise HTTPException(status_code=422, detail="sender and recipient must be different")
         ciphertext_size = len(b64decode(payload.ciphertext_b64))
