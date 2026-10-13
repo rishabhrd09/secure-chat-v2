@@ -28,6 +28,7 @@ from sqlalchemy.orm import Session
 from starlette.middleware.base import RequestResponseEndpoint
 from starlette.responses import Response
 
+from secure_chat_foundation import __version__
 from secure_chat_foundation.config import Settings
 from secure_chat_foundation.crypto.encoding import b64decode
 from secure_chat_foundation.crypto.identity import PublicBundle
@@ -79,7 +80,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     app = FastAPI(
         title="Secure Chat Foundation Ciphertext Relay",
-        version="0.1.0",
+        version=__version__,
         description=(
             "A server-blind educational relay: public device bundles, opaque encrypted "
             "envelopes, BOLA-safe inbox access, idempotency, and WebSocket notifications."

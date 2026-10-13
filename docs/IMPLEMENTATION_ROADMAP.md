@@ -1,4 +1,6 @@
-# End-to-end implementation and learning roadmap
+# End-to-end implementation and learning roadmap (v1, historical)
+
+> This is the original six-week v1 plan, kept for history. The current plan is [`V2_ROADMAP.md`](V2_ROADMAP.md).
 
 The roadmap is intentionally six weeks. A long feature list is not the goal; credible evidence is.
 

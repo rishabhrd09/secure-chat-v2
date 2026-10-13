@@ -1,44 +1,37 @@
-# Secure Chat Foundation
+# Secure Chat v2
 
-A focused Python portfolio project for a software engineer moving into **Product Security, Application Security, Security Automation, or security-focused backend engineering**.
+An end-to-end-encrypted messaging relay and client in Python, built and secured the way a product-security team would secure a real product. It has a threat model, decision records, a "what happens if each part is compromised" analysis, and an attack test for every security claim.
 
-The repository intentionally does **less, but does it coherently**:
+> **Security claim:** this is a learning and portfolio implementation. It is not an audited messenger and not Signal-compatible. The session protocol is educational: no X3DH/PQXDH, no full Double Ratchet, and no forward secrecy for the responder yet. A production messenger should integrate a reviewed protocol library on the client. See [security claims and limitations](docs/SECURITY_CLAIMS_AND_LIMITATIONS.md).
 
-- a FastAPI relay that stores and transports **opaque ciphertext**;
-- an educational Python client demonstrating authenticated X25519 session establishment, HKDF key separation, a one-way per-message KDF chain, AES-GCM, replay rejection, and bounded out-of-order delivery;
-- object-level authorization, idempotency, rate limits, audit events, and one-time WebSocket tickets;
-- a separate TLS 1.3/mTLS lab refactored from the college STARTTLS assignment;
-- a threat model, secure-design decisions, tests, CI security checks, limitations, and an interview-ready implementation roadmap.
+## Status
 
-> **Security claim:** this is a learning and portfolio implementation, not an audited messenger and not Signal-compatible. The educational session protocol does not implement X3DH/PQXDH or the full Double Ratchet. A production messenger should integrate a reviewed protocol library on the client.
+**Phase 0 of the [v2 roadmap](docs/V2_ROADMAP.md) is complete.** The five gaps v1 documented are fixed. Each fix has a test that failed on v1 and passes now, plus an architecture decision record (ADR). CI runs ruff, mypy, pytest, bandit and pip-audit; all pass, with no known vulnerable dependencies.
 
-## Why this scope is stronger than a giant “security lab” repository
-
-A recruiter can understand the project in thirty seconds:
-
-1. Alice encrypts on her device.
-2. The Python service authenticates devices and routes ciphertext but cannot read the message.
-3. Bob alone derives the matching message key and decrypts locally.
-4. Tests demonstrate tamper detection, replay rejection, BOLA prevention, WebSocket origin checks, certificate validation, and downgrade refusal.
-5. The documentation states exactly what is protected and what is not.
-
-That story maps more directly to Product Security work than unrelated NIDS, post-quantum, malware, and broad cryptography demonstrations bundled into one repository.
+| v1 gap | v2 behaviour | Evidence |
+|---|---|---|
+| One malformed envelope from any device blocked the recipient's inbox forever | Bad messages are quarantined without content and acked as rejected; the real messages arrive; peers with changed keys are held for verification | `tests/test_poison_messages.py`, [ADR-007](docs/adr/007-quarantine-poison-messages.md) |
+| Private keys, token and chain keys stored as plaintext JSON | State sealed with AES-256-GCM under an Argon2id-derived key; the header is authenticated; `migrate-state` encrypts old files | `tests/test_state_encryption.py`, [ADR-008](docs/adr/008-encrypt-local-state-at-rest.md) |
+| WebSocket ticket in the URL query string (leaks into logs) | Ticket only accepted in the first frame, with an auth timeout | `tests/test_websocket.py`, [ADR-009](docs/adr/009-websocket-ticket-in-first-frame.md) |
+| The relay kept every ciphertext forever | Content is purged on ack, and undelivered ciphertext expires; retries stay idempotent through an envelope digest | `tests/test_retention.py`, [ADR-006](docs/adr/006-purge-ciphertext-after-delivery.md) |
+| A `revoked` flag nothing could set | Self and operator revocation; peers see 410 and refuse the device; the device ID is reserved | `tests/test_revocation.py`, [ADR-010](docs/adr/010-device-revocation.md) |
 
 ## Architecture
 
 ```text
-Alice CLI                         FastAPI relay                         Bob CLI
-─────────                         ─────────────                         ───────
-private identity keys             public device bundles                private identity keys
-session + ratchet state           opaque encrypted envelopes          session + ratchet state
-plaintext → AES-GCM ciphertext ─► authorization + queue ─────────────► ciphertext → plaintext
-                                  SQLite by default
-                                  PostgreSQL-ready
+Alice CLI                          FastAPI relay                          Bob CLI
+─────────                          ─────────────                          ───────
+encrypted state file               public device bundles                 encrypted state file
+(Argon2id → AES-256-GCM)           opaque envelopes until acked           quarantine for bad input
+session + ratchet state            tombstones for idempotency             session + ratchet state
+plaintext → AES-GCM ciphertext ──► authorization + queue ───────────────► ciphertext → plaintext
+                                   purge on ack / TTL; revocation
+                                   SQLite by default, PostgreSQL-ready
 
-          HTTPS/WSS is still required around every client↔relay connection.
+           HTTPS/WSS is still required around every client↔relay connection.
 ```
 
-The optional TLS lab is separate because STARTTLS is useful for teaching downgrade attacks, but it is not the architecture of the main secure-chat service.
+The relay is trusted for routing and authorization, never for plaintext. The optional TLS lab is kept separate: STARTTLS is useful for teaching downgrade attacks, but it is not the architecture of the main service.
 
 ## Quick start
 
@@ -49,48 +42,68 @@ python -m venv .venv
 source .venv/bin/activate           # Windows: .venv\Scripts\activate
 python -m pip install -e ".[dev]"
 pytest
+python scripts/demo_in_process.py   # self-contained Alice/Bob demo
 ```
 
-Run the self-contained demo:
+## Using the CLI
 
-```bash
-python scripts/demo_in_process.py
-```
-
-Run the relay:
+Start the relay (API docs at `http://127.0.0.1:8000/docs`):
 
 ```bash
 secure-chat-api
-# API docs: http://127.0.0.1:8000/docs
 ```
 
-Create two local devices in separate terminals/directories:
+Each device's state file is encrypted. The CLI asks for a passphrase (at least 12 characters), or reads `SECURE_CHAT_PASSPHRASE` for scripts and demos. Create and register two devices:
 
 ```bash
 secure-chat-client --state alice.json init alice-laptop
 secure-chat-client --state alice.json register --server http://127.0.0.1:8000
-
 secure-chat-client --state bob.json init bob-laptop
 secure-chat-client --state bob.json register --server http://127.0.0.1:8000
 ```
 
-Compare the safety number before trusting the first session:
+Compare the safety number over a trusted channel before relying on a session:
 
 ```bash
 secure-chat-client --state alice.json fingerprint bob-laptop
 secure-chat-client --state bob.json fingerprint alice-laptop
 ```
 
-Send and receive:
+Send, receive and inspect:
 
 ```bash
 secure-chat-client --state alice.json send bob-laptop "Hello Bob"
 secure-chat-client --state bob.json sync
-secure-chat-client --state bob.json send alice-laptop "Hello Alice"
-secure-chat-client --state alice.json sync
+secure-chat-client --state bob.json quarantine     # rejected messages; no content is kept
+secure-chat-client --state bob.json status
 ```
 
-Local state files contain private key material and are git-ignored. They use mode `0600` where the operating system supports it; that is not a substitute for an OS-backed keystore.
+Retire or report a device. Revocation is permanent:
+
+```bash
+secure-chat-client --state bob.json revoke --reason compromised --yes
+```
+
+To encrypt a state file created by v1:
+
+```bash
+secure-chat-client --state old.json migrate-state
+```
+
+## Real-time notifications
+
+`POST /v1/ws-ticket` returns a single-use ticket that lasts 60 s. Connect to `/v1/ws` **without** credentials in the URL, then send `{"type": "auth", "ticket": "<ticket>"}` as the first frame within `SECURE_CHAT_WS_AUTH_TIMEOUT` seconds (default 5). The socket only carries `{"type": "message_available"}` hints; messages are always fetched over authenticated REST. The `Origin` header must be on `SECURE_CHAT_ALLOWED_ORIGINS`.
+
+## Operator commands
+
+These run against the relay database (`SECURE_CHAT_DATABASE_URL`):
+
+```bash
+secure-chat-admin purge                                    # expire undelivered ciphertext (30 d), drop old tombstones (90 d)
+secure-chat-admin revoke-device bob-laptop --reason lost   # cut off a device its owner no longer holds
+```
+
+The v2 relay refuses to start on a v1 database, because the schema changed and there are no migrations yet. Back up the database and recreate it. Alembic migrations arrive with the deployment phase.
 
 ## Optional TLS 1.3 / mTLS lab
 
@@ -100,7 +113,7 @@ Generate a local CA and leaf certificates:
 ./tls_lab/pki/make_pki.sh
 ```
 
-Terminal 1:
+In terminal 1:
 
 ```bash
 secure-chat-tls serve \
@@ -109,7 +122,7 @@ secure-chat-tls serve \
   --ca tls_lab/pki/out/root-ca.crt
 ```
 
-Terminal 2:
+In terminal 2:
 
 ```bash
 secure-chat-tls connect \
@@ -120,61 +133,81 @@ secure-chat-tls connect \
   --ca tls_lab/pki/out/root-ca.crt
 ```
 
-The client validates Bob's SAN, both sides require certificates from the private CA, and TLS is pinned to 1.3. The local downgrade mode exists only to demonstrate why a strict client must abort when STARTTLS is refused.
+The client validates Bob's SAN, both sides require certificates from the private CA, and TLS is pinned to 1.3. The local downgrade mode exists only to show why a strict client must abort when STARTTLS is refused.
 
 ## Security-relevant tests
 
-The current suite covers:
-
-- signed public bundles and symmetric safety numbers;
-- authenticated session setup and bidirectional key separation;
-- a new KDF-derived key for every message;
+**Crypto core**
+- signed bundles and symmetric safety numbers;
+- authenticated session setup and key separation;
+- a fresh key per message;
 - out-of-order delivery within `MAX_SKIP`;
-- replay rejection;
-- tamper rejection without ratchet-state advancement;
-- server-side idempotency and conflicting-counter rejection;
-- sender binding and BOLA-safe inbox/ack authorization;
-- WebSocket origin validation and single-use tickets;
-- TCP length-prefix framing;
-- TLS 1.3 mutual authentication, hostname validation, and strict downgrade abort.
+- replay and tamper rejection without state advancement.
+
+**Relay**
+- sender binding, and BOLA-safe inbox and ack;
+- idempotency, conflicting counters rejected;
+- ciphertext purged on ack, and retries idempotent after the purge;
+- validated rejection dispositions;
+- TTL purge;
+- v1-schema guard.
+
+**Client**
+- a 150-message junk flood does not block sync;
+- forged ciphertext with a valid session-init is quarantined, and no half-built session is kept;
+- replays planted by a malicious relay are never shown twice;
+- a key change holds messages without blocking others;
+- quarantine records contain no content.
+
+**State file**
+- no secret at rest;
+- wrong passphrase refused, and tampering detected (header, ciphertext, KDF downgrade);
+- bounded KDF parameters;
+- v1 migration;
+- passphrase policy.
+
+**WebSocket**
+- a ticket in the URL is refused;
+- first-frame auth;
+- single-use tickets and Origin checks;
+- auth timeout and malformed frames.
+
+**Revocation**
+- self and operator revocation;
+- 410 for peers;
+- queued ciphertext purged;
+- the ID cannot be reclaimed;
+- client handling of revoked peers.
+
+**TLS lab**
+- TCP framing, TLS 1.3 mutual authentication, hostname validation, strict downgrade abort.
 
 ## Repository map
 
 ```text
 src/secure_chat_foundation/
-├── api/              FastAPI routes, models, auth, rate limiting, WSS tickets
-├── client/           CLI, relay client, local state and crash-safe outbox
+├── api/              FastAPI relay: routes, models, auth, rate limiting, WSS tickets,
+│                     retention (purge), revocation, operator CLI (secure-chat-admin)
+├── client/           CLI, relay client, encrypted state file, quarantine
 ├── crypto/           identity, HKDF, symmetric ratchet, AES-GCM sessions
-└── tls_lab/          optional TCP framing + TLS 1.3/mTLS learning lab
+├── tls_lab/          optional TCP framing + TLS 1.3/mTLS learning lab
+└── dispositions.py   delivery/rejection vocabulary shared by relay and client
 
-tests/                security and correctness tests
+tests/                attack and behaviour tests (in-process relay + real CLI code)
 scripts/              deterministic portfolio demo
-docs/                 threat model, audit, architecture, roadmap, ADRs
+docs/                 threat model, claims, roadmap, ADRs 001–011
 .github/workflows/     tests and security-oriented CI
 ```
 
-## What is deliberately deferred
-
-- user accounts, passwords, passkeys, and account recovery;
-- multiple devices per account;
-- asynchronous signed prekeys;
-- full Double Ratchet and post-compromise security;
-- attachments, groups, backups, push notifications, and key transparency;
-- Redis, Kubernetes, Terraform, NIDS, and post-quantum experiments.
-
-These are valid later phases, but including them in version one would obscure the core engineering and make security claims harder to verify.
-
 ## Documentation order
 
-1. [`REFACTOR_SUMMARY.md`](REFACTOR_SUMMARY.md)
-2. [`docs/PROJECT_SCOPE.md`](docs/PROJECT_SCOPE.md)
-3. [`docs/LEGACY_AUDIT.md`](docs/LEGACY_AUDIT.md)
+1. [`docs/V2_ROADMAP.md`](docs/V2_ROADMAP.md): plan and Phase 0 evidence
+2. [`docs/THREAT_MODEL.md`](docs/THREAT_MODEL.md): including the "what if X is compromised" table
+3. [`docs/SECURITY_CLAIMS_AND_LIMITATIONS.md`](docs/SECURITY_CLAIMS_AND_LIMITATIONS.md)
 4. [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)
-5. [`docs/THREAT_MODEL.md`](docs/THREAT_MODEL.md)
-6. [`docs/SECURITY_CLAIMS_AND_LIMITATIONS.md`](docs/SECURITY_CLAIMS_AND_LIMITATIONS.md)
-7. [`docs/IMPLEMENTATION_ROADMAP.md`](docs/IMPLEMENTATION_ROADMAP.md)
-8. [`docs/JOB_ALIGNMENT.md`](docs/JOB_ALIGNMENT.md)
-9. [`project_blueprint.html`](project_blueprint.html)
+5. [`docs/adr/`](docs/adr/): decisions 001–011, including [ADR-011](docs/adr/011-thesis-anonymous-credential-lessons.md) on the M.Tech thesis
+6. [`docs/LEGACY_AUDIT.md`](docs/LEGACY_AUDIT.md) and [`REFACTOR_SUMMARY.md`](REFACTOR_SUMMARY.md): how v1 came from the 2022 college project
+7. [`CHANGELOG.md`](CHANGELOG.md)
 
 ## License
 

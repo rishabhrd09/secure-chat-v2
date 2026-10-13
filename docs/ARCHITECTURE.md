@@ -43,16 +43,18 @@ The client device is trusted for plaintext. The relay is trusted to authenticate
 - bind each message sender to the authenticated device;
 - enforce recipient existence, size, idempotency, session counter uniqueness, and basic session-init consistency;
 - expose inbox and acknowledgement operations only to the addressed device;
-- issue short-lived, single-use WebSocket tickets;
+- purge ciphertext and session-init when a message is acknowledged (delivered or rejected), keeping a content-free tombstone with an envelope digest for idempotency (v2);
+- issue short-lived, single-use WebSocket tickets, accepted only in the first frame (v2);
+- revoke devices on request or by operator command, purging ciphertext queued for them (v2);
 - notify a device that a message is available without pushing plaintext;
 - log security events without logging secrets or message bodies.
 
 ### Database
 
-Version one uses three entities:
+The schema uses three entities:
 
-- `devices`: public keys, signature, token digest, status;
-- `encrypted_messages`: routing metadata and opaque protocol bytes;
+- `devices`: public keys, signature, token digest, revocation status, time and reason;
+- `encrypted_messages`: routing metadata and opaque protocol bytes until delivery, then a tombstone with disposition, digest and purge time;
 - `audit_events`: registration, queue, acknowledgement, and denied authorization events.
 
 SQLite makes the project easy to run. The SQLAlchemy layer accepts a PostgreSQL URL for a later deployment.
@@ -115,9 +117,12 @@ A candidate receive state is computed first. It is committed only after AES-GCM 
 | `GET` | `/v1/devices/{id}/bundle` | retrieve public identity material |
 | `POST` | `/v1/messages` | queue one opaque envelope |
 | `GET` | `/v1/messages/inbox` | fetch unacknowledged envelopes for authenticated device |
-| `POST` | `/v1/messages/{id}/ack` | acknowledge only an envelope addressed to that device |
+| `POST` | `/v1/messages/{id}/ack` | acknowledge an envelope addressed to that device, optionally as `rejected` with a reason; purges its content |
+| `POST` | `/v1/devices/me/revoke` | permanently revoke the calling device (v2) |
 | `POST` | `/v1/ws-ticket` | create a single-use real-time connection ticket |
-| `WSS` | `/v1/ws` | receive `message_available` notifications |
+| `WSS` | `/v1/ws` | after a first-frame `{"type": "auth", "ticket": ...}`, receive `message_available` notifications |
+
+Bundle lookups and sends for a revoked device return `410 Gone`. Operator tasks (`purge`, `revoke-device`) run through `secure-chat-admin` against the database, not the API.
 
 ## Why TLS is still required
 

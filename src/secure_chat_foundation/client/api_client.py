@@ -21,8 +21,9 @@ class RelayClient:
     """Thin wrapper over the relay's REST API.
 
     ``http`` lets callers supply the transport.  Production code uses a plain
-    ``httpx.Client``; tests pass FastAPI's ``TestClient`` so the real CLI logic
-    runs against the real application in-process.
+    ``httpx.Client`` whose timeout applies to every request; tests pass FastAPI's
+    ``TestClient`` so the real CLI logic runs against the real application
+    in-process.
     """
 
     def __init__(
@@ -45,7 +46,6 @@ class RelayClient:
         response = self._http.post(
             f"{self.server_url}/v1/devices/register",
             json=bundle.as_dict(),
-            timeout=REQUEST_TIMEOUT_SECONDS,
         )
         _raise(response)
         return str(response.json()["bearer_token"])
@@ -53,7 +53,6 @@ class RelayClient:
     def get_bundle(self, device_id: str) -> PublicBundle:
         response = self._http.get(
             f"{self.server_url}/v1/devices/{device_id}/bundle",
-            timeout=REQUEST_TIMEOUT_SECONDS,
         )
         _raise(response)
         return PublicBundle.from_dict(dict(response.json()))
@@ -63,7 +62,6 @@ class RelayClient:
             f"{self.server_url}/v1/devices/me/revoke",
             headers=self._headers(),
             json={"reason": reason},
-            timeout=REQUEST_TIMEOUT_SECONDS,
         )
         _raise(response)
         return dict(response.json())
@@ -73,7 +71,6 @@ class RelayClient:
             f"{self.server_url}/v1/messages",
             headers=self._headers(),
             json=envelope.as_dict(),
-            timeout=REQUEST_TIMEOUT_SECONDS,
         )
         _raise(response)
         return dict(response.json())
@@ -83,7 +80,6 @@ class RelayClient:
             f"{self.server_url}/v1/messages/inbox",
             headers=self._headers(),
             params={"cursor": cursor, "limit": limit},
-            timeout=REQUEST_TIMEOUT_SECONDS,
         )
         _raise(response)
         return dict(response.json())
@@ -102,7 +98,6 @@ class RelayClient:
             f"{self.server_url}/v1/messages/{server_message_id}/ack",
             headers=self._headers(),
             json=body,
-            timeout=REQUEST_TIMEOUT_SECONDS,
         )
         _raise(response)
 

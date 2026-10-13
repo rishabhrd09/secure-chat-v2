@@ -73,6 +73,10 @@ def main() -> None:
                 f"/v1/messages/{message_id}/ack",
                 headers=bearer(bob_token),
             ).raise_for_status()
+            with app.state.session_factory() as session:
+                purged = session.get(EncryptedMessage, message_id)
+                assert purged is not None and purged.ciphertext_b64 is None
+            print("after Bob's ack, the relay keeps no ciphertext (only a tombstone)")
 
             print("\n5. Bob replies with a fresh directional message key")
             reply = bob_session.encrypt(b"Confirmed")

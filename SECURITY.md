@@ -9,7 +9,11 @@ Never submit real credentials, private keys, message plaintext, bearer tokens, o
 The following are documented limitations rather than undisclosed vulnerabilities:
 
 - the Python E2EE protocol is not Signal-compatible and lacks a full Double Ratchet;
-- the responder uses a static X25519 identity key during session establishment;
-- the server observes routing metadata;
-- the CLI stores development keys in a local mode-0600 JSON file instead of an OS keystore;
+- the responder uses a static X25519 identity key during session establishment, so there is no responder forward secrecy;
+- the server observes routing metadata and coarse rejection reasons;
+- the CLI's encrypted state file (Argon2id + AES-256-GCM) is not an OS keystore and is only as strong as its passphrase;
+- purged ciphertext may survive in database backups or storage;
+- any client can register an unused device ID (there are no accounts yet);
 - the in-process rate limiter is not distributed across multiple API workers.
+
+See `docs/SECURITY_CLAIMS_AND_LIMITATIONS.md` for the full list.
