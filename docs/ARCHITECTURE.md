@@ -1,0 +1,129 @@
+# Architecture and request flow
+
+## Trust boundary
+
+```text
+┌──────────────────────────┐       HTTPS/WSS       ┌──────────────────────────┐
+│ Alice's device           │ ────────────────────► │ Python relay             │
+│                          │                       │                          │
+│ plaintext                │  opaque envelope      │ device authentication    │
+│ private identity keys    │ ────────────────────► │ authorization            │
+│ session/ratchet state    │                       │ ciphertext queue          │
+└──────────────────────────┘                       │ audit metadata           │
+                                                   └────────────┬─────────────┘
+                                                                │ opaque envelope
+                                                                ▼
+                                                   ┌──────────────────────────┐
+                                                   │ Bob's device             │
+                                                   │                          │
+                                                   │ private identity keys    │
+                                                   │ session/ratchet state    │
+                                                   │ local plaintext          │
+                                                   └──────────────────────────┘
+```
+
+The client device is trusted for plaintext. The relay is trusted to authenticate, authorize, queue, and deliver, but **not trusted with message content**.
+
+## Component responsibilities
+
+### Client
+
+- generate and retain X25519 agreement and Ed25519 signing private keys;
+- sign the public bundle and session-init message;
+- pin peer public bundles and expose a safety number;
+- derive root and directional chain keys;
+- encrypt/decrypt locally;
+- retain ratchet state and reject replay;
+- persist an exact outbox envelope before network I/O so retries do not reuse or lose key state.
+
+### FastAPI relay
+
+- register a device's signed public bundle;
+- issue one high-entropy bootstrap bearer token and store only its SHA-256 digest;
+- bind each message sender to the authenticated device;
+- enforce recipient existence, size, idempotency, session counter uniqueness, and basic session-init consistency;
+- expose inbox and acknowledgement operations only to the addressed device;
+- issue short-lived, single-use WebSocket tickets;
+- notify a device that a message is available without pushing plaintext;
+- log security events without logging secrets or message bodies.
+
+### Database
+
+Version one uses three entities:
+
+- `devices`: public keys, signature, token digest, status;
+- `encrypted_messages`: routing metadata and opaque protocol bytes;
+- `audit_events`: registration, queue, acknowledgement, and denied authorization events.
+
+SQLite makes the project easy to run. The SQLAlchemy layer accepts a PostgreSQL URL for a later deployment.
+
+## Session establishment
+
+```text
+Alice                                      Bob
+─────                                      ───
+Fetch and pin Bob's signed public bundle
+Generate ephemeral X25519 key eA
+shared = X25519(eA_private, Bob_static_public)
+Sign session-init with Alice Ed25519 private key
+
+session-init + ciphertext ───────────────► Verify Alice bundle and signature
+                                           shared = X25519(Bob_static_private, eA_public)
+
+Both derive:
+  root = HKDF(shared, session_id)
+  Alice→Bob chain = HKDF(root, "Alice->Bob")
+  Bob→Alice chain = HKDF(root, "Bob->Alice")
+```
+
+No private key or shared secret crosses the network.
+
+## Per-message encryption
+
+```text
+chain key CK₀
+   ├── HMAC("message-key")    → MK₀ → AES-GCM(message 0)
+   └── HMAC("next-chain-key")→ CK₁
+
+chain key CK₁
+   ├── HMAC("message-key")    → MK₁ → AES-GCM(message 1)
+   └── HMAC("next-chain-key")→ CK₂
+```
+
+AES-GCM authenticates the ciphertext and the associated metadata:
+
+- protocol version;
+- client message UUID;
+- session UUID;
+- sender device;
+- recipient device;
+- message number.
+
+Changing any authenticated field causes decryption to fail.
+
+## Out-of-order and replay behavior
+
+The receiver may derive and temporarily retain skipped keys within `MAX_SKIP=50`. A message older than the current chain is accepted only if its skipped key is still present. Once consumed, the key is removed, so the same envelope becomes a replay.
+
+A candidate receive state is computed first. It is committed only after AES-GCM authentication succeeds. This prevents a forged packet from advancing and desynchronizing the ratchet.
+
+## HTTP API
+
+| Method | Endpoint | Purpose |
+|---|---|---|
+| `POST` | `/v1/devices/register` | register signed public bundle and receive device token |
+| `GET` | `/v1/devices/{id}/bundle` | retrieve public identity material |
+| `POST` | `/v1/messages` | queue one opaque envelope |
+| `GET` | `/v1/messages/inbox` | fetch unacknowledged envelopes for authenticated device |
+| `POST` | `/v1/messages/{id}/ack` | acknowledge only an envelope addressed to that device |
+| `POST` | `/v1/ws-ticket` | create a single-use real-time connection ticket |
+| `WSS` | `/v1/ws` | receive `message_available` notifications |
+
+## Why TLS is still required
+
+E2EE and TLS protect different boundaries:
+
+- E2EE keeps content hidden from the relay;
+- TLS authenticates the relay endpoint and protects registration tokens, public-bundle retrieval, routing metadata, and ciphertext against ordinary network manipulation.
+
+The main API should therefore be deployed behind a correctly configured HTTPS reverse proxy. The local development command is HTTP only because it binds to loopback.
