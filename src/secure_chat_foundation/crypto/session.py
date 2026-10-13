@@ -29,15 +29,15 @@ from dataclasses import dataclass
 from typing import Any, Literal, cast
 
 from cryptography.exceptions import InvalidSignature, InvalidTag
-from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.asymmetric.x25519 import (
     X25519PrivateKey,
     X25519PublicKey,
 )
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 
 from .encoding import b64decode, b64encode
-from .identity import IdentityKeyPair, PROTOCOL_LABEL, PublicBundle
+from .identity import PROTOCOL_LABEL, IdentityKeyPair, PublicBundle
 from .kdf import derive_directional_chain_key, derive_root_key
 from .ratchet import ReceivingChain, SendingChain
 
@@ -294,7 +294,7 @@ class SessionState:
         _validate_uuid(message_id, field="client_message_id")
         message_number, message_key = self.sending_chain.next_key()
         nonce = os.urandom(12)
-        header = {
+        header: dict[str, Any] = {
             "version": 1,
             "client_message_id": message_id,
             "session_id": self.session_id,
@@ -304,7 +304,12 @@ class SessionState:
         }
         ciphertext = AESGCM(message_key).encrypt(nonce, plaintext, _aad(header))
         envelope = EncryptedEnvelope(
-            **header,
+            version=1,
+            client_message_id=message_id,
+            session_id=self.session_id,
+            sender_device_id=self.local_device_id,
+            recipient_device_id=self.peer_device_id,
+            message_number=message_number,
             nonce_b64=b64encode(nonce),
             ciphertext_b64=b64encode(ciphertext),
             session_init=self.pending_session_init,

@@ -8,7 +8,6 @@ why opportunistic cleartext fallback enables downgrade attacks.
 from __future__ import annotations
 
 import socket
-import ssl
 from pathlib import Path
 
 from .contexts import TLSIdentity, client_context, peer_summary, server_context

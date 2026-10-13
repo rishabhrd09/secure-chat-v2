@@ -5,9 +5,9 @@ import ssl
 import threading
 from pathlib import Path
 
+import pki_helpers
 import pytest
 
-import pki_helpers
 from secure_chat_foundation.tls_lab.contexts import TLSIdentity
 from secure_chat_foundation.tls_lab.peer import (
     TLSLabError,

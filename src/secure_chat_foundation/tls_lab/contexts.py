@@ -5,6 +5,7 @@ from __future__ import annotations
 import ssl
 from dataclasses import dataclass
 from pathlib import Path
+from typing import cast
 
 
 @dataclass(frozen=True)
@@ -50,11 +51,14 @@ def _harden(context: ssl.SSLContext, *, keylog: Path | None) -> None:
 def peer_summary(sock: ssl.SSLSocket) -> str:
     certificate = sock.getpeercert() or {}
     common_name = "<unknown>"
-    for rdn in certificate.get("subject", []):
+    # getpeercert() is loosely typed; these casts document the shapes ssl returns.
+    subject = cast(tuple[tuple[tuple[str, str], ...], ...], certificate.get("subject", ()))
+    for rdn in subject:
         for key, value in rdn:
             if key == "commonName":
                 common_name = value
-    sans = ", ".join(value for _kind, value in certificate.get("subjectAltName", []))
+    alt_names = cast(tuple[tuple[str, str], ...], certificate.get("subjectAltName", ()))
+    sans = ", ".join(value for _kind, value in alt_names)
     cipher = sock.cipher()
     cipher_name = cipher[0] if cipher else "<unknown>"
     return f"peer CN={common_name}, SAN=[{sans}], version={sock.version()}, cipher={cipher_name}"

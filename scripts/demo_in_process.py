@@ -13,7 +13,7 @@ from secure_chat_foundation.api.app import create_app
 from secure_chat_foundation.api.models import EncryptedMessage
 from secure_chat_foundation.config import Settings
 from secure_chat_foundation.crypto.identity import IdentityKeyPair, safety_number
-from secure_chat_foundation.crypto.session import SessionState
+from secure_chat_foundation.crypto.session import EncryptedEnvelope, SessionState
 
 
 def main() -> None:
@@ -59,13 +59,15 @@ def main() -> None:
             print("\n4. Bob fetches only his inbox and decrypts locally")
             inbox = client.get("/v1/messages/inbox", headers=bearer(bob_token))
             inbox.raise_for_status()
-            stored = inbox.json()["messages"][0]
+            # Decrypt exactly what the relay returned, not Alice's local object.
+            received = EncryptedEnvelope.from_dict(inbox.json()["messages"][0])
+            assert received.session_init is not None
             bob_session = SessionState.accept(
                 bob,
                 alice.public_bundle(),
-                envelope.session_init,
+                received.session_init,
             )
-            plaintext = bob_session.decrypt(envelope).decode()
+            plaintext = bob_session.decrypt(received).decode()
             print(f"Bob decrypted: {plaintext!r}")
             client.post(
                 f"/v1/messages/{message_id}/ack",
