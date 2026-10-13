@@ -9,11 +9,27 @@ import httpx
 from secure_chat_foundation.crypto.identity import PublicBundle
 from secure_chat_foundation.crypto.session import EncryptedEnvelope
 
+REQUEST_TIMEOUT_SECONDS = 10
+
 
 class RelayClient:
-    def __init__(self, server_url: str, bearer_token: str | None = None) -> None:
+    """Thin wrapper over the relay's REST API.
+
+    ``http`` lets callers supply the transport.  Production code uses a plain
+    ``httpx.Client``; tests pass FastAPI's ``TestClient`` so the real CLI logic
+    runs against the real application in-process.
+    """
+
+    def __init__(
+        self,
+        server_url: str,
+        bearer_token: str | None = None,
+        *,
+        http: httpx.Client | None = None,
+    ) -> None:
         self.server_url = server_url.rstrip("/")
         self.bearer_token = bearer_token
+        self._http = http if http is not None else httpx.Client(timeout=REQUEST_TIMEOUT_SECONDS)
 
     def _headers(self) -> dict[str, str]:
         if not self.bearer_token:
@@ -21,47 +37,47 @@ class RelayClient:
         return {"Authorization": f"Bearer {self.bearer_token}"}
 
     def register(self, bundle: PublicBundle) -> str:
-        response = httpx.post(
+        response = self._http.post(
             f"{self.server_url}/v1/devices/register",
             json=bundle.as_dict(),
-            timeout=10,
+            timeout=REQUEST_TIMEOUT_SECONDS,
         )
         _raise(response)
         return str(response.json()["bearer_token"])
 
     def get_bundle(self, device_id: str) -> PublicBundle:
-        response = httpx.get(
+        response = self._http.get(
             f"{self.server_url}/v1/devices/{device_id}/bundle",
-            timeout=10,
+            timeout=REQUEST_TIMEOUT_SECONDS,
         )
         _raise(response)
         return PublicBundle.from_dict(dict(response.json()))
 
     def send(self, envelope: EncryptedEnvelope) -> dict[str, Any]:
-        response = httpx.post(
+        response = self._http.post(
             f"{self.server_url}/v1/messages",
             headers=self._headers(),
             json=envelope.as_dict(),
-            timeout=10,
+            timeout=REQUEST_TIMEOUT_SECONDS,
         )
         _raise(response)
         return dict(response.json())
 
     def inbox(self, *, cursor: int = 0, limit: int = 100) -> dict[str, Any]:
-        response = httpx.get(
+        response = self._http.get(
             f"{self.server_url}/v1/messages/inbox",
             headers=self._headers(),
             params={"cursor": cursor, "limit": limit},
-            timeout=10,
+            timeout=REQUEST_TIMEOUT_SECONDS,
         )
         _raise(response)
         return dict(response.json())
 
     def ack(self, server_message_id: int) -> None:
-        response = httpx.post(
+        response = self._http.post(
             f"{self.server_url}/v1/messages/{server_message_id}/ack",
             headers=self._headers(),
-            timeout=10,
+            timeout=REQUEST_TIMEOUT_SECONDS,
         )
         _raise(response)
 

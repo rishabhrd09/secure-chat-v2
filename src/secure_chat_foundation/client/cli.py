@@ -6,6 +6,8 @@ import argparse
 import sys
 from pathlib import Path
 
+import httpx
+
 from secure_chat_foundation.crypto.identity import PublicBundle, safety_number
 from secure_chat_foundation.crypto.session import EncryptedEnvelope, SessionState
 
@@ -83,10 +85,16 @@ def main(argv: list[str] | None = None) -> None:
         raise SystemExit(1) from exc
 
 
-def register(state: LocalState, path: Path, server_url: str) -> None:
+def register(
+    state: LocalState,
+    path: Path,
+    server_url: str,
+    *,
+    http: httpx.Client | None = None,
+) -> None:
     if state.bearer_token:
         raise RuntimeError("device is already registered in this local state")
-    client = RelayClient(server_url)
+    client = RelayClient(server_url, http=http)
     token = client.register(state.identity.public_bundle())
     state.server_url = server_url.rstrip("/")
     state.bearer_token = token
@@ -99,8 +107,9 @@ def fetch_and_pin(
     peer_device_id: str,
     *,
     accept_key_change: bool = False,
+    http: httpx.Client | None = None,
 ) -> PublicBundle:
-    client = relay_for(state)
+    client = relay_for(state, http=http)
     fetched = client.get_bundle(peer_device_id)
     fetched.verify_self_signature()
     pinned = state.pinned_peers.get(peer_device_id)
@@ -125,10 +134,15 @@ def print_safety_number(state: LocalState, peer: PublicBundle) -> None:
     print("compare this value over a trusted out-of-band channel")
 
 
-def flush_outbox(state: LocalState, path: Path) -> None:
+def flush_outbox(
+    state: LocalState,
+    path: Path,
+    *,
+    http: httpx.Client | None = None,
+) -> None:
     if not state.outbox:
         return
-    client = relay_for(state)
+    client = relay_for(state, http=http)
     for envelope in list(state.outbox):
         client.send(envelope)
         state.outbox.remove(envelope)
@@ -142,12 +156,14 @@ def send_message(
     message: str,
     *,
     accept_key_change: bool = False,
+    http: httpx.Client | None = None,
 ) -> None:
-    flush_outbox(state, path)
+    flush_outbox(state, path, http=http)
     peer = fetch_and_pin(
         state,
         peer_device_id,
         accept_key_change=accept_key_change,
+        http=http,
     )
     session_id = state.active_session_by_peer.get(peer_device_id)
     session = state.sessions.get(session_id) if session_id else None
@@ -161,15 +177,20 @@ def send_message(
     # A retry sends the same idempotent envelope instead of reusing/losing a key.
     state.outbox.append(envelope)
     save_state(path, state)
-    flush_outbox(state, path)
+    flush_outbox(state, path, http=http)
     print(
         f"queued encrypted message {envelope.client_message_id} "
         f"(session={envelope.session_id}, n={envelope.message_number})"
     )
 
 
-def sync_messages(state: LocalState, path: Path) -> None:
-    client = relay_for(state)
+def sync_messages(
+    state: LocalState,
+    path: Path,
+    *,
+    http: httpx.Client | None = None,
+) -> None:
+    client = relay_for(state, http=http)
     result = client.inbox(cursor=0, limit=100)
     raw_messages = list(result.get("messages", []))
     if not raw_messages:
@@ -182,7 +203,7 @@ def sync_messages(state: LocalState, path: Path) -> None:
             client.ack(server_message_id)
             continue
         envelope = EncryptedEnvelope.from_dict(dict(raw))
-        peer = fetch_and_pin(state, envelope.sender_device_id)
+        peer = fetch_and_pin(state, envelope.sender_device_id, http=http)
         session = state.sessions.get(envelope.session_id)
         if session is None:
             if envelope.session_init is None:
@@ -210,10 +231,10 @@ def show_status(state: LocalState) -> None:
     print(f"processed server message IDs retained: {len(state.processed_server_message_ids)}")
 
 
-def relay_for(state: LocalState) -> RelayClient:
+def relay_for(state: LocalState, *, http: httpx.Client | None = None) -> RelayClient:
     if not state.server_url or not state.bearer_token:
         raise RuntimeError("device is not registered; run register first")
-    return RelayClient(state.server_url, state.bearer_token)
+    return RelayClient(state.server_url, state.bearer_token, http=http)
 
 
 if __name__ == "__main__":
