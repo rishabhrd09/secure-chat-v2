@@ -3,18 +3,54 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
+import json
 import sys
+from collections import Counter
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
 import httpx
 
+from secure_chat_foundation.crypto.encoding import EncodingError
 from secure_chat_foundation.crypto.identity import PublicBundle, safety_number
-from secure_chat_foundation.crypto.session import EncryptedEnvelope, SessionState
+from secure_chat_foundation.crypto.ratchet import RatchetError, ReplayDetected, SkipLimitExceeded
+from secure_chat_foundation.crypto.session import (
+    AuthenticationFailed,
+    EncryptedEnvelope,
+    EnvelopeMismatch,
+    SessionError,
+    SessionState,
+)
+from secure_chat_foundation.dispositions import RejectReason
 
 from .api_client import RelayClient
-from .store import LocalState, create_state, load_state, save_state
+from .store import LocalState, QuarantineRecord, create_state, load_state, save_state
 
 DEFAULT_STATE = Path(".secure-chat-client.json")
+INBOX_PAGE_SIZE = 100
+MAX_INBOX_PAGES = 50
+
+
+class PeerKeyChanged(RuntimeError):
+    """The directory returned a different key than the one pinned for a peer."""
+
+
+@dataclass
+class SyncReport:
+    delivered: list[tuple[str, str]] = field(default_factory=list)
+    quarantined: list[QuarantineRecord] = field(default_factory=list)
+    held: list[tuple[int, str]] = field(default_factory=list)
+    duplicates: int = 0
+    more_pending: bool = False
+
+
+class _Rejected(Exception):
+    def __init__(self, reason: RejectReason) -> None:
+        super().__init__(reason)
+        self.reason: RejectReason = reason
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -43,6 +79,7 @@ def build_parser() -> argparse.ArgumentParser:
     send_parser.add_argument("--accept-key-change", action="store_true")
 
     subparsers.add_parser("sync", help="download, decrypt, display, and acknowledge messages")
+    subparsers.add_parser("quarantine", help="list rejected messages (no content is kept)")
     subparsers.add_parser("status", help="show non-secret local state summary")
     return parser
 
@@ -78,6 +115,8 @@ def main(argv: list[str] | None = None) -> None:
             )
         elif args.command == "sync":
             sync_messages(state, args.state)
+        elif args.command == "quarantine":
+            show_quarantine(state)
         elif args.command == "status":
             show_status(state)
     except (FileNotFoundError, FileExistsError, ValueError, RuntimeError) as exc:
@@ -115,7 +154,7 @@ def fetch_and_pin(
     pinned = state.pinned_peers.get(peer_device_id)
     if pinned is not None and pinned.as_dict() != fetched.as_dict():
         if not accept_key_change:
-            raise RuntimeError(
+            raise PeerKeyChanged(
                 "peer identity changed; verify out of band, then rerun with "
                 "--accept-key-change if the change is legitimate"
             )
@@ -189,37 +228,171 @@ def sync_messages(
     path: Path,
     *,
     http: httpx.Client | None = None,
-) -> None:
+) -> SyncReport:
+    """Fetch every inbox page and process each message in isolation.
+
+    One bad envelope can no longer stop the inbox: it is quarantined (content
+    discarded) and acknowledged as rejected so the queue advances.  Messages from a
+    peer whose key changed are held unacknowledged until the user verifies it.
+    """
     client = relay_for(state, http=http)
-    result = client.inbox(cursor=0, limit=100)
-    raw_messages = list(result.get("messages", []))
-    if not raw_messages:
-        print("inbox is empty")
+    report = SyncReport()
+    peers: dict[str, PublicBundle | None] = {}  # None marks a held (key-changed) peer
+    cursor = 0
+    for _page in range(MAX_INBOX_PAGES):
+        page = client.inbox(cursor=cursor, limit=INBOX_PAGE_SIZE)
+        raw_messages = list(page.get("messages", []))
+        if not raw_messages:
+            break
+        for raw in raw_messages:
+            _process_inbox_message(state, path, client, dict(raw), peers, report, http)
+        cursor = int(page.get("next_cursor", cursor))
+    else:
+        report.more_pending = True
+    save_state(path, state)
+    _print_sync_summary(report)
+    return report
+
+
+def _process_inbox_message(
+    state: LocalState,
+    path: Path,
+    client: RelayClient,
+    raw: dict[str, Any],
+    peers: dict[str, PublicBundle | None],
+    report: SyncReport,
+    http: httpx.Client | None,
+) -> None:
+    server_message_id = int(raw["message_id"])
+    try:
+        envelope = EncryptedEnvelope.from_dict(raw)
+    except (KeyError, TypeError, ValueError):
+        _quarantine(state, path, client, raw, server_message_id, "malformed", report)
         return
 
-    for raw in raw_messages:
-        server_message_id = int(raw["message_id"])
-        if server_message_id in state.processed_server_message_ids:
-            client.ack(server_message_id)
-            continue
-        envelope = EncryptedEnvelope.from_dict(dict(raw))
-        peer = fetch_and_pin(state, envelope.sender_device_id, http=http)
-        session = state.sessions.get(envelope.session_id)
+    message_key = f"{envelope.sender_device_id}|{envelope.client_message_id}"
+    if state.is_processed(message_key):
+        # Already delivered: a retry after a lost ack, or a replay.  Never show it twice.
+        client.ack(server_message_id)
+        report.duplicates += 1
+        return
+
+    sender = envelope.sender_device_id
+    if sender not in peers:
+        try:
+            peers[sender] = fetch_and_pin(state, sender, http=http)
+        except PeerKeyChanged:
+            peers[sender] = None
+    peer = peers[sender]
+    if peer is None:
+        report.held.append((server_message_id, sender))
+        return
+
+    session = state.sessions.get(envelope.session_id)
+    is_new_session = session is None
+    try:
         if session is None:
             if envelope.session_init is None:
-                raise RuntimeError(
-                    f"message {server_message_id} references unknown session without session_init"
-                )
-            session = SessionState.accept(state.identity, peer, envelope.session_init)
+                raise _Rejected("unknown_session")
+            try:
+                session = SessionState.accept(state.identity, peer, envelope.session_init)
+            except SessionError as exc:
+                raise _Rejected("invalid_session_init") from exc
+        plaintext = session.decrypt(envelope)
+    except _Rejected as rejected:
+        reason: RejectReason = rejected.reason
+    except AuthenticationFailed:
+        reason = "authentication_failed"
+    except EnvelopeMismatch:
+        reason = "envelope_mismatch"
+    except ReplayDetected:
+        reason = "replay"
+    except SkipLimitExceeded:
+        reason = "skip_limit"
+    except (RatchetError, SessionError, EncodingError, ValueError):
+        reason = "malformed"
+    else:
+        if is_new_session:
+            # Commit-after-verify also covers session creation (see ADR-005, ADR-007).
             state.sessions[session.session_id] = session
             state.active_session_by_peer[peer.device_id] = session.session_id
-        plaintext = session.decrypt(envelope).decode("utf-8", errors="replace")
-        state.remember_processed(server_message_id)
+        state.remember_processed(message_key)
         # Save the ratchet advancement before acknowledging removal from the relay.
         save_state(path, state)
-        print(f"<{envelope.sender_device_id}> {plaintext}")
+        text = plaintext.decode("utf-8", errors="replace")
+        print(f"<{sender}> {text}")
+        report.delivered.append((sender, text))
         client.ack(server_message_id)
+        return
+    _quarantine(state, path, client, raw, server_message_id, reason, report)
+
+
+def _quarantine(
+    state: LocalState,
+    path: Path,
+    client: RelayClient,
+    raw: dict[str, Any],
+    server_message_id: int,
+    reason: RejectReason,
+    report: SyncReport,
+) -> None:
+    number = raw.get("message_number")
+    record = QuarantineRecord(
+        server_message_id=server_message_id,
+        sender_device_id=_text_or_none(raw.get("sender_device_id")),
+        session_id=_text_or_none(raw.get("session_id")),
+        message_number=number if isinstance(number, int) else None,
+        reason=reason,
+        envelope_sha256=_raw_envelope_digest(raw),
+        quarantined_at=datetime.now(UTC).isoformat(timespec="seconds"),
+    )
+    state.add_quarantine(record)
     save_state(path, state)
+    report.quarantined.append(record)
+    client.ack(server_message_id, disposition="rejected", reason=reason)
+
+
+def _raw_envelope_digest(raw: dict[str, Any]) -> str:
+    content = {key: value for key, value in raw.items() if key not in {"message_id", "created_at"}}
+    canonical = json.dumps(content, sort_keys=True, separators=(",", ":"), default=str)
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def _text_or_none(value: Any) -> str | None:
+    return value if isinstance(value, str) else None
+
+
+def _print_sync_summary(report: SyncReport) -> None:
+    if not (report.delivered or report.quarantined or report.held or report.duplicates):
+        print("inbox is empty")
+        return
+    if report.quarantined:
+        reasons = Counter(record.reason for record in report.quarantined)
+        summary = ", ".join(f"{reason}={count}" for reason, count in sorted(reasons.items()))
+        print(
+            f"quarantined {len(report.quarantined)} message(s) [{summary}]; "
+            "their content was discarded (see: secure-chat-client quarantine)"
+        )
+    for sender in sorted({sender for _message_id, sender in report.held}):
+        count = sum(1 for _message_id, held_sender in report.held if held_sender == sender)
+        print(
+            f"held {count} message(s) from {sender}: peer identity changed. Verify the "
+            f"safety number, then run: fingerprint {sender} --accept-key-change"
+        )
+    if report.more_pending:
+        print("more messages are waiting; run sync again")
+
+
+def show_quarantine(state: LocalState) -> None:
+    if not state.quarantine:
+        print("no quarantined messages")
+        return
+    for record in state.quarantine:
+        print(
+            f"{record.quarantined_at}  id={record.server_message_id}  "
+            f"from={record.sender_device_id or '?'}  reason={record.reason}  "
+            f"sha256={record.envelope_sha256[:16]}…"
+        )
 
 
 def show_status(state: LocalState) -> None:
@@ -228,7 +401,8 @@ def show_status(state: LocalState) -> None:
     print(f"pinned peers: {', '.join(sorted(state.pinned_peers)) or '<none>'}")
     print(f"sessions: {len(state.sessions)}")
     print(f"pending outbox envelopes: {len(state.outbox)}")
-    print(f"processed server message IDs retained: {len(state.processed_server_message_ids)}")
+    print(f"delivered-message keys retained: {len(state.processed_message_keys)}")
+    print(f"quarantined messages: {len(state.quarantine)}")
 
 
 def relay_for(state: LocalState, *, http: httpx.Client | None = None) -> RelayClient:

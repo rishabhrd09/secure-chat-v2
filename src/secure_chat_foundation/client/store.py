@@ -18,6 +18,50 @@ from typing import Any
 from secure_chat_foundation.crypto.identity import IdentityKeyPair, PublicBundle
 from secure_chat_foundation.crypto.session import EncryptedEnvelope, SessionState
 
+MAX_PROCESSED_KEYS = 2000
+MAX_QUARANTINE_RECORDS = 500
+
+
+@dataclass(frozen=True)
+class QuarantineRecord:
+    """A rejected inbox message.  Deliberately holds no ciphertext or plaintext."""
+
+    server_message_id: int
+    sender_device_id: str | None
+    session_id: str | None
+    message_number: int | None
+    reason: str
+    envelope_sha256: str
+    quarantined_at: str
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "server_message_id": self.server_message_id,
+            "sender_device_id": self.sender_device_id,
+            "session_id": self.session_id,
+            "message_number": self.message_number,
+            "reason": self.reason,
+            "envelope_sha256": self.envelope_sha256,
+            "quarantined_at": self.quarantined_at,
+        }
+
+    @classmethod
+    def from_dict(cls, value: dict[str, Any]) -> QuarantineRecord:
+        number = value.get("message_number")
+        return cls(
+            server_message_id=int(value["server_message_id"]),
+            sender_device_id=_optional_str(value.get("sender_device_id")),
+            session_id=_optional_str(value.get("session_id")),
+            message_number=None if number is None else int(number),
+            reason=str(value["reason"]),
+            envelope_sha256=str(value["envelope_sha256"]),
+            quarantined_at=str(value["quarantined_at"]),
+        )
+
+
+def _optional_str(value: Any) -> str | None:
+    return None if value is None else str(value)
+
 
 @dataclass
 class LocalState:
@@ -28,7 +72,10 @@ class LocalState:
     sessions: dict[str, SessionState] = field(default_factory=dict)
     active_session_by_peer: dict[str, str] = field(default_factory=dict)
     outbox: list[EncryptedEnvelope] = field(default_factory=list)
-    processed_server_message_ids: list[int] = field(default_factory=list)
+    # "sender|client_message_id" of delivered messages.  The client_message_id is
+    # bound into the AEAD associated data; relay-assigned IDs are not trusted.
+    processed_message_keys: list[str] = field(default_factory=list)
+    quarantine: list[QuarantineRecord] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -45,7 +92,10 @@ class LocalState:
             },
             "active_session_by_peer": dict(sorted(self.active_session_by_peer.items())),
             "outbox": [envelope.as_dict() for envelope in self.outbox],
-            "processed_server_message_ids": self.processed_server_message_ids[-1000:],
+            "processed_message_keys": self.processed_message_keys[-MAX_PROCESSED_KEYS:],
+            "quarantine": [
+                record.to_dict() for record in self.quarantine[-MAX_QUARANTINE_RECORDS:]
+            ],
         }
 
     @classmethod
@@ -74,16 +124,28 @@ class LocalState:
                 EncryptedEnvelope.from_dict(dict(envelope))
                 for envelope in list(value.get("outbox", []))
             ],
-            processed_server_message_ids=[
-                int(message_id)
-                for message_id in list(value.get("processed_server_message_ids", []))
+            processed_message_keys=[
+                str(key) for key in list(value.get("processed_message_keys", []))
+            ],
+            quarantine=[
+                QuarantineRecord.from_dict(dict(record))
+                for record in list(value.get("quarantine", []))
             ],
         )
 
-    def remember_processed(self, server_message_id: int) -> None:
-        if server_message_id not in self.processed_server_message_ids:
-            self.processed_server_message_ids.append(server_message_id)
-        self.processed_server_message_ids = self.processed_server_message_ids[-1000:]
+    def is_processed(self, message_key: str) -> bool:
+        return message_key in self.processed_message_keys
+
+    def remember_processed(self, message_key: str) -> None:
+        if message_key not in self.processed_message_keys:
+            self.processed_message_keys.append(message_key)
+        self.processed_message_keys = self.processed_message_keys[-MAX_PROCESSED_KEYS:]
+
+    def add_quarantine(self, record: QuarantineRecord) -> None:
+        if any(existing.envelope_sha256 == record.envelope_sha256 for existing in self.quarantine):
+            return
+        self.quarantine.append(record)
+        self.quarantine = self.quarantine[-MAX_QUARANTINE_RECORDS:]
 
 
 def create_state(path: Path, device_id: str) -> LocalState:
