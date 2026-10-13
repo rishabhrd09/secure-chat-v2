@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import argparse
+import getpass
 import hashlib
 import json
+import os
 import sys
 from collections import Counter
 from dataclasses import dataclass, field
@@ -27,9 +29,10 @@ from secure_chat_foundation.crypto.session import (
 from secure_chat_foundation.dispositions import RejectReason
 
 from .api_client import RelayClient
-from .store import LocalState, QuarantineRecord, create_state, load_state, save_state
+from .store import LocalState, QuarantineRecord, StateFile, migrate_plaintext_state
 
 DEFAULT_STATE = Path(".secure-chat-client.json")
+PASSPHRASE_ENV = "SECURE_CHAT_PASSPHRASE"  # noqa: S105 - variable name, not a secret
 INBOX_PAGE_SIZE = 100
 MAX_INBOX_PAGES = 50
 
@@ -78,6 +81,9 @@ def build_parser() -> argparse.ArgumentParser:
     send_parser.add_argument("message")
     send_parser.add_argument("--accept-key-change", action="store_true")
 
+    subparsers.add_parser(
+        "migrate-state", help="encrypt an unencrypted v1 state file in place"
+    )
     subparsers.add_parser("sync", help="download, decrypt, display, and acknowledge messages")
     subparsers.add_parser("quarantine", help="list rejected messages (no content is kept)")
     subparsers.add_parser("status", help="show non-secret local state summary")
@@ -89,32 +95,42 @@ def main(argv: list[str] | None = None) -> None:
     args = parser.parse_args(argv)
     try:
         if args.command == "init":
-            state = create_state(args.state, args.device_id)
+            store = StateFile(args.state, read_passphrase(confirm=True))
+            state = store.create(args.device_id)
             print(f"created device {state.identity.device_id!r} in {args.state}")
-            print("private keys are stored locally; do not commit this file")
+            print("private keys are encrypted with your passphrase; do not commit this file")
+            return
+        if args.command == "migrate-state":
+            migrated = migrate_plaintext_state(args.state, read_passphrase(confirm=True))
+            print(f"encrypted state for {migrated.identity.device_id!r} in {args.state}")
+            print(
+                "the old plaintext may survive in backups or filesystem snapshots; "
+                "treat this device's keys and token as possibly exposed"
+            )
             return
 
-        state = load_state(args.state)
+        store = StateFile(args.state, read_passphrase(confirm=False))
+        state = store.load()
         if args.command == "register":
-            register(state, args.state, args.server)
+            register(state, store, args.server)
         elif args.command == "fingerprint":
             peer = fetch_and_pin(
                 state,
                 args.peer_device_id,
                 accept_key_change=args.accept_key_change,
             )
-            save_state(args.state, state)
+            store.save(state)
             print_safety_number(state, peer)
         elif args.command == "send":
             send_message(
                 state,
-                args.state,
+                store,
                 args.peer_device_id,
                 args.message,
                 accept_key_change=args.accept_key_change,
             )
         elif args.command == "sync":
-            sync_messages(state, args.state)
+            sync_messages(state, store)
         elif args.command == "quarantine":
             show_quarantine(state)
         elif args.command == "status":
@@ -126,7 +142,7 @@ def main(argv: list[str] | None = None) -> None:
 
 def register(
     state: LocalState,
-    path: Path,
+    store: StateFile,
     server_url: str,
     *,
     http: httpx.Client | None = None,
@@ -137,7 +153,7 @@ def register(
     token = client.register(state.identity.public_bundle())
     state.server_url = server_url.rstrip("/")
     state.bearer_token = token
-    save_state(path, state)
+    store.save(state)
     print(f"registered {state.identity.device_id!r} at {state.server_url}")
 
 
@@ -175,7 +191,7 @@ def print_safety_number(state: LocalState, peer: PublicBundle) -> None:
 
 def flush_outbox(
     state: LocalState,
-    path: Path,
+    store: StateFile,
     *,
     http: httpx.Client | None = None,
 ) -> None:
@@ -185,19 +201,19 @@ def flush_outbox(
     for envelope in list(state.outbox):
         client.send(envelope)
         state.outbox.remove(envelope)
-        save_state(path, state)
+        store.save(state)
 
 
 def send_message(
     state: LocalState,
-    path: Path,
+    store: StateFile,
     peer_device_id: str,
     message: str,
     *,
     accept_key_change: bool = False,
     http: httpx.Client | None = None,
 ) -> None:
-    flush_outbox(state, path, http=http)
+    flush_outbox(state, store, http=http)
     peer = fetch_and_pin(
         state,
         peer_device_id,
@@ -215,8 +231,8 @@ def send_message(
     # Persist the advanced ratchet state and exact envelope before network I/O.
     # A retry sends the same idempotent envelope instead of reusing/losing a key.
     state.outbox.append(envelope)
-    save_state(path, state)
-    flush_outbox(state, path, http=http)
+    store.save(state)
+    flush_outbox(state, store, http=http)
     print(
         f"queued encrypted message {envelope.client_message_id} "
         f"(session={envelope.session_id}, n={envelope.message_number})"
@@ -225,7 +241,7 @@ def send_message(
 
 def sync_messages(
     state: LocalState,
-    path: Path,
+    store: StateFile,
     *,
     http: httpx.Client | None = None,
 ) -> SyncReport:
@@ -245,18 +261,18 @@ def sync_messages(
         if not raw_messages:
             break
         for raw in raw_messages:
-            _process_inbox_message(state, path, client, dict(raw), peers, report, http)
+            _process_inbox_message(state, store, client, dict(raw), peers, report, http)
         cursor = int(page.get("next_cursor", cursor))
     else:
         report.more_pending = True
-    save_state(path, state)
+    store.save(state)
     _print_sync_summary(report)
     return report
 
 
 def _process_inbox_message(
     state: LocalState,
-    path: Path,
+    store: StateFile,
     client: RelayClient,
     raw: dict[str, Any],
     peers: dict[str, PublicBundle | None],
@@ -267,7 +283,7 @@ def _process_inbox_message(
     try:
         envelope = EncryptedEnvelope.from_dict(raw)
     except (KeyError, TypeError, ValueError):
-        _quarantine(state, path, client, raw, server_message_id, "malformed", report)
+        _quarantine(state, store, client, raw, server_message_id, "malformed", report)
         return
 
     message_key = f"{envelope.sender_device_id}|{envelope.client_message_id}"
@@ -318,18 +334,18 @@ def _process_inbox_message(
             state.active_session_by_peer[peer.device_id] = session.session_id
         state.remember_processed(message_key)
         # Save the ratchet advancement before acknowledging removal from the relay.
-        save_state(path, state)
+        store.save(state)
         text = plaintext.decode("utf-8", errors="replace")
         print(f"<{sender}> {text}")
         report.delivered.append((sender, text))
         client.ack(server_message_id)
         return
-    _quarantine(state, path, client, raw, server_message_id, reason, report)
+    _quarantine(state, store, client, raw, server_message_id, reason, report)
 
 
 def _quarantine(
     state: LocalState,
-    path: Path,
+    store: StateFile,
     client: RelayClient,
     raw: dict[str, Any],
     server_message_id: int,
@@ -347,7 +363,7 @@ def _quarantine(
         quarantined_at=datetime.now(UTC).isoformat(timespec="seconds"),
     )
     state.add_quarantine(record)
-    save_state(path, state)
+    store.save(state)
     report.quarantined.append(record)
     client.ack(server_message_id, disposition="rejected", reason=reason)
 
@@ -403,6 +419,19 @@ def show_status(state: LocalState) -> None:
     print(f"pending outbox envelopes: {len(state.outbox)}")
     print(f"delivered-message keys retained: {len(state.processed_message_keys)}")
     print(f"quarantined messages: {len(state.quarantine)}")
+
+
+def read_passphrase(*, confirm: bool) -> str:
+    """Passphrase from SECURE_CHAT_PASSPHRASE (scripts, demos) or an interactive prompt."""
+    from_env = os.environ.get(PASSPHRASE_ENV)
+    if from_env:
+        return from_env
+    if not sys.stdin.isatty():
+        raise RuntimeError(f"no passphrase available: set {PASSPHRASE_ENV} or run interactively")
+    passphrase = getpass.getpass("State passphrase: ")
+    if confirm and getpass.getpass("Repeat passphrase: ") != passphrase:
+        raise ValueError("passphrases do not match")
+    return passphrase
 
 
 def relay_for(state: LocalState, *, http: httpx.Client | None = None) -> RelayClient:

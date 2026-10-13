@@ -1,8 +1,14 @@
-"""Local client state with atomic writes and restrictive file permissions.
+"""Local client state, encrypted at rest.
 
-This file stores private identity and ratchet state, so it must never be
-committed.  chmod(0600) is only a development safeguard; production clients
-should use an OS keychain / hardware-backed keystore and an encrypted database.
+The state holds the device's private identity keys, bearer token and ratchet
+state.  It is serialised to JSON and sealed with AES-256-GCM under a key derived
+from the user's passphrase with Argon2id.  The plaintext header (format, device
+ID, cipher, KDF parameters, salt) is authenticated as associated data, so
+editing any of it, including a KDF downgrade, makes decryption fail.
+
+Remaining limits: a passphrase-encrypted file is only as strong as the
+passphrase, Python cannot reliably wipe keys from memory, and production
+clients should keep keys in an OS keystore or hardware-backed key store.
 """
 
 from __future__ import annotations
@@ -15,6 +21,11 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from argon2.low_level import Type, hash_secret_raw
+from cryptography.exceptions import InvalidTag
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+
+from secure_chat_foundation.crypto.encoding import EncodingError, b64decode, b64encode
 from secure_chat_foundation.crypto.identity import IdentityKeyPair, PublicBundle
 from secure_chat_foundation.crypto.session import EncryptedEnvelope, SessionState
 
@@ -148,39 +159,222 @@ class LocalState:
         self.quarantine = self.quarantine[-MAX_QUARANTINE_RECORDS:]
 
 
-def create_state(path: Path, device_id: str) -> LocalState:
-    if path.exists():
-        raise FileExistsError(f"state file already exists: {path}")
-    state = LocalState(identity=IdentityKeyPair.generate(device_id))
-    save_state(path, state)
+STATE_FORMAT = "secure-chat-state"
+STATE_VERSION = 2
+STATE_CIPHER = "AES-256-GCM"
+MIN_PASSPHRASE_LENGTH = 12
+SALT_BYTES = 16
+
+
+class StateLocked(ValueError):
+    """Wrong passphrase, or the state file was modified."""
+
+
+class StateFormatError(ValueError):
+    """The state file is not a valid encrypted v2 state file."""
+
+
+# Bounds checked before any derivation, so a planted file cannot demand
+# gigabytes of memory or downgrade below a sane floor.
+_KDF_BOUNDS: dict[str, tuple[int, int]] = {
+    "time_cost": (1, 10),
+    "memory_cost_kib": (8 * 1024, 1024 * 1024),
+    "parallelism": (1, 16),
+}
+
+
+@dataclass(frozen=True)
+class KdfParams:
+    """Argon2id cost parameters, stored in (and authenticated with) the file header."""
+
+    time_cost: int
+    memory_cost_kib: int
+    parallelism: int
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "name": "argon2id",
+            "time_cost": self.time_cost,
+            "memory_cost_kib": self.memory_cost_kib,
+            "parallelism": self.parallelism,
+        }
+
+    @classmethod
+    def from_dict(cls, value: Any) -> KdfParams:
+        if not isinstance(value, dict) or value.get("name") != "argon2id":
+            raise StateFormatError("unsupported key-derivation function")
+        numbers: dict[str, int] = {}
+        for name, (low, high) in _KDF_BOUNDS.items():
+            number = value.get(name)
+            if not isinstance(number, int) or isinstance(number, bool) or not low <= number <= high:
+                raise StateFormatError(f"kdf {name} must be an integer in [{low}, {high}]")
+            numbers[name] = number
+        return cls(**numbers)
+
+
+# RFC 9106 section 4, second recommended option ("low memory"): t=3, 64 MiB, p=4.
+DEFAULT_KDF = KdfParams(time_cost=3, memory_cost_kib=64 * 1024, parallelism=4)
+
+
+def check_passphrase(passphrase: str) -> None:
+    if len(passphrase) < MIN_PASSPHRASE_LENGTH:
+        raise ValueError(
+            f"passphrase must be at least {MIN_PASSPHRASE_LENGTH} characters; "
+            "a few random words work well"
+        )
+
+
+def derive_state_key(passphrase: str, salt: bytes, kdf: KdfParams) -> bytes:
+    return hash_secret_raw(
+        secret=passphrase.encode("utf-8"),
+        salt=salt,
+        time_cost=kdf.time_cost,
+        memory_cost=kdf.memory_cost_kib,
+        parallelism=kdf.parallelism,
+        hash_len=32,
+        type=Type.ID,
+    )
+
+
+class StateFile:
+    """An encrypted state file.  The derived key is cached for the process."""
+
+    def __init__(self, path: Path, passphrase: str, *, kdf: KdfParams = DEFAULT_KDF) -> None:
+        self.path = Path(path)
+        self._passphrase = passphrase
+        self._kdf = kdf
+        self._salt: bytes | None = None
+        self._key: bytes | None = None
+
+    def create(self, device_id: str) -> LocalState:
+        if self.path.exists():
+            raise FileExistsError(f"state file already exists: {self.path}")
+        check_passphrase(self._passphrase)
+        state = LocalState(identity=IdentityKeyPair.generate(device_id))
+        self._new_key()
+        self.save(state)
+        return state
+
+    def load(self) -> LocalState:
+        document = _read_document(self.path)
+        if "format" not in document and "identity" in document:
+            raise StateFormatError(
+                f"{self.path} is an unencrypted v1 state file; encrypt it with: "
+                f"secure-chat-client --state {self.path} migrate-state"
+            )
+        header = _validated_header(document)
+        kdf = KdfParams.from_dict(header["kdf"])
+        salt = _decode(header["salt_b64"], "salt_b64", SALT_BYTES)
+        key = derive_state_key(self._passphrase, salt, kdf)
+        nonce = _decode(document.get("nonce_b64"), "nonce_b64", 12)
+        ciphertext = _decode(document.get("ciphertext_b64"), "ciphertext_b64", None)
+        try:
+            plaintext = AESGCM(key).decrypt(nonce, ciphertext, _aad(header))
+        except InvalidTag as exc:
+            raise StateLocked(
+                "cannot unlock the state file: wrong passphrase, or the file was modified"
+            ) from exc
+        state = LocalState.from_dict(json.loads(plaintext))
+        if state.identity.device_id != header["device_id"]:
+            raise StateFormatError("state file header does not match its contents")
+        self._kdf, self._salt, self._key = kdf, salt, key
+        return state
+
+    def save(self, state: LocalState) -> None:
+        if self._key is None or self._salt is None:
+            raise RuntimeError("create() or load() the state before saving it")
+        header = {
+            "format": STATE_FORMAT,
+            "version": STATE_VERSION,
+            "device_id": state.identity.device_id,
+            "cipher": STATE_CIPHER,
+            "kdf": self._kdf.to_dict(),
+            "salt_b64": b64encode(self._salt),
+        }
+        nonce = os.urandom(12)
+        plaintext = json.dumps(state.to_dict(), sort_keys=True).encode("utf-8")
+        ciphertext = AESGCM(self._key).encrypt(nonce, plaintext, _aad(header))
+        document = {
+            **header,
+            "nonce_b64": b64encode(nonce),
+            "ciphertext_b64": b64encode(ciphertext),
+        }
+        _atomic_write(self.path, json.dumps(document, indent=2, sort_keys=True) + "\n")
+
+    def _new_key(self) -> None:
+        self._salt = os.urandom(SALT_BYTES)
+        self._key = derive_state_key(self._passphrase, self._salt, self._kdf)
+
+
+def migrate_plaintext_state(
+    path: Path, passphrase: str, *, kdf: KdfParams = DEFAULT_KDF
+) -> LocalState:
+    """Encrypt a v1 plaintext state file in place (atomic replace)."""
+    document = _read_document(Path(path))
+    if "format" in document:
+        raise StateFormatError(f"{path} is already an encrypted state file")
+    check_passphrase(passphrase)
+    state = LocalState.from_dict(document)
+    store = StateFile(Path(path), passphrase, kdf=kdf)
+    store._new_key()
+    store.save(state)
     return state
 
 
-def load_state(path: Path) -> LocalState:
+def _read_document(path: Path) -> dict[str, Any]:
     try:
         value = json.loads(path.read_text(encoding="utf-8"))
     except FileNotFoundError as exc:
         raise FileNotFoundError(
             f"state file not found: {path}; run the init command first"
         ) from exc
+    except json.JSONDecodeError as exc:
+        raise StateFormatError(f"{path} is not valid JSON") from exc
     if not isinstance(value, dict):
-        raise ValueError("client state must be a JSON object")
-    return LocalState.from_dict(value)
+        raise StateFormatError("client state must be a JSON object")
+    return value
 
 
-def save_state(path: Path, state: LocalState) -> None:
+def _validated_header(document: dict[str, Any]) -> dict[str, Any]:
+    if document.get("format") != STATE_FORMAT:
+        raise StateFormatError("not a secure-chat state file")
+    if document.get("version") != STATE_VERSION:
+        raise StateFormatError(f"unsupported state file version: {document.get('version')!r}")
+    if document.get("cipher") != STATE_CIPHER:
+        raise StateFormatError("unsupported state cipher")
+    if not isinstance(document.get("device_id"), str):
+        raise StateFormatError("state file header lacks a device_id")
+    return {
+        "format": document["format"],
+        "version": document["version"],
+        "device_id": document["device_id"],
+        "cipher": document["cipher"],
+        "kdf": document.get("kdf"),
+        "salt_b64": document.get("salt_b64"),
+    }
+
+
+def _decode(value: Any, field_name: str, expected_length: int | None) -> bytes:
+    if not isinstance(value, str):
+        raise StateFormatError(f"state file field {field_name} is missing")
+    try:
+        return b64decode(value, expected_length=expected_length)
+    except EncodingError as exc:
+        raise StateFormatError(f"state file field {field_name} is invalid") from exc
+
+
+def _aad(header: dict[str, Any]) -> bytes:
+    return json.dumps(header, sort_keys=True, separators=(",", ":")).encode("utf-8")
+
+
+def _atomic_write(path: Path, text: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    encoded = json.dumps(state.to_dict(), indent=2, sort_keys=True) + "\n"
-    fd, temporary_name = tempfile.mkstemp(
-        dir=path.parent,
-        prefix=f".{path.name}.",
-        text=True,
-    )
+    fd, temporary_name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", text=True)
     temporary = Path(temporary_name)
     try:
         os.fchmod(fd, 0o600)
         with os.fdopen(fd, "w", encoding="utf-8") as handle:
-            handle.write(encoded)
+            handle.write(text)
             handle.flush()
             os.fsync(handle.fileno())
         os.replace(temporary, path)

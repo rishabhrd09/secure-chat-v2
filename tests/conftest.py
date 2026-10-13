@@ -17,10 +17,13 @@ from fastapi.testclient import TestClient
 
 from secure_chat_foundation.api.app import create_app
 from secure_chat_foundation.client import cli
-from secure_chat_foundation.client.store import LocalState, create_state, load_state
+from secure_chat_foundation.client.store import KdfParams, LocalState, StateFile
 from secure_chat_foundation.config import Settings
 
 RELAY_URL = "http://testserver"
+PASSPHRASE = "correct horse battery staple"
+# Test-only: the weakest parameters the store accepts, to keep the suite fast.
+FAST_TEST_KDF = KdfParams(time_cost=1, memory_cost_kib=8 * 1024, parallelism=1)
 
 
 @dataclass
@@ -33,18 +36,19 @@ class Relay:
 class Device:
     device_id: str
     path: Path
+    store: StateFile
     state: LocalState
     http: TestClient
 
     def reload(self) -> LocalState:
-        self.state = load_state(self.path)
+        self.state = StateFile(self.path, PASSPHRASE, kdf=FAST_TEST_KDF).load()
         return self.state
 
     def send(self, peer: Device, text: str) -> None:
-        cli.send_message(self.state, self.path, peer.device_id, text, http=self.http)
+        cli.send_message(self.state, self.store, peer.device_id, text, http=self.http)
 
-    def sync(self) -> None:
-        cli.sync_messages(self.state, self.path, http=self.http)
+    def sync(self) -> cli.SyncReport:
+        return cli.sync_messages(self.state, self.store, http=self.http)
 
 
 @pytest.fixture
@@ -64,8 +68,14 @@ def relay(tmp_path: Path) -> Iterator[Relay]:
 def make_device(tmp_path: Path, relay: Relay):
     def _make(device_id: str) -> Device:
         path = tmp_path / f"{device_id}.json"
-        state = create_state(path, device_id)
-        cli.register(state, path, RELAY_URL, http=relay.http)
-        return Device(device_id=device_id, path=path, state=state, http=relay.http)
+        store = StateFile(path, PASSPHRASE, kdf=FAST_TEST_KDF)
+        state = store.create(device_id)
+        cli.register(state, store, RELAY_URL, http=relay.http)
+        return Device(device_id=device_id, path=path, store=store, state=state, http=relay.http)
 
     return _make
+
+
+@pytest.fixture
+def fast_kdf() -> KdfParams:
+    return FAST_TEST_KDF

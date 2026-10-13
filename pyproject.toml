@@ -11,6 +11,7 @@ requires-python = ">=3.11"
 license = {text = "MIT"}
 authors = [{name = "Rishabh Dongre"}]
 dependencies = [
+  "argon2-cffi>=23.1,<26",
   "cryptography>=50.0.2,<51",
   "fastapi>=0.115,<1",
   "httpx>=0.27,<1",
@@ -52,7 +53,7 @@ select = ["E", "F", "I", "B", "UP", "S"]
 ignore = ["S101"]
 
 [tool.ruff.lint.per-file-ignores]
-"tests/*" = ["S101", "S603", "S607"]
+"tests/*" = ["S101", "S105", "S106", "S603", "S607"]
 
 [tool.mypy]
 python_version = "3.11"
