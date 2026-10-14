@@ -2,8 +2,8 @@
 
 Delivered and rejected messages are purged at acknowledgement time.  This module
 covers what acknowledgement cannot: messages that are never fetched, and the
-small metadata tombstones kept for idempotency.  Run it periodically with
-``secure-chat-admin purge``.
+small metadata tombstones kept for idempotency.  The relay runs it every
+``SECURE_CHAT_PURGE_INTERVAL_SECONDS``; ``secure-chat-admin purge`` runs it by hand.
 """
 
 from __future__ import annotations

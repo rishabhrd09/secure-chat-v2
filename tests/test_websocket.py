@@ -6,14 +6,14 @@ logs, access logs and browser history.
 
 from __future__ import annotations
 
-from pathlib import Path
+from contextlib import ExitStack
 
 import pytest
 from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 
 from secure_chat_foundation.api.app import create_app
-from secure_chat_foundation.config import Settings
+from secure_chat_foundation.api.websockets import MAX_SOCKETS_PER_DEVICE
 from secure_chat_foundation.crypto.identity import IdentityKeyPair
 from secure_chat_foundation.crypto.session import SessionState
 
@@ -21,13 +21,8 @@ ORIGIN = {"origin": "https://chat.test"}
 
 
 @pytest.fixture
-def client(tmp_path: Path):
-    settings = Settings(
-        database_url=f"sqlite:///{tmp_path / 'ws.db'}",
-        allowed_origins=("https://chat.test",),
-        rate_limit_requests=1000,
-        websocket_auth_timeout_seconds=0.3,
-    )
+def client(make_settings):
+    settings = make_settings(rate_limit_requests=1000, websocket_auth_timeout_seconds=0.3)
     with TestClient(create_app(settings)) as test_client:
         yield test_client
 
@@ -118,3 +113,17 @@ def test_authenticated_socket_receives_message_available(client: TestClient):
             "type": "message_available",
             "message_id": sent.json()["message_id"],
         }
+
+
+def test_one_device_cannot_hold_unlimited_sockets(client: TestClient):
+    token = _register(client, IdentityKeyPair.generate("alice-device"))
+    with ExitStack() as stack:
+        for _ in range(MAX_SOCKETS_PER_DEVICE):
+            websocket = stack.enter_context(client.websocket_connect("/v1/ws", headers=ORIGIN))
+            websocket.send_json({"type": "auth", "ticket": _ticket(client, token)})
+            assert websocket.receive_json()["type"] == "ready"
+        with client.websocket_connect("/v1/ws", headers=ORIGIN) as extra:
+            extra.send_json({"type": "auth", "ticket": _ticket(client, token)})
+            with pytest.raises(WebSocketDisconnect) as closed:
+                extra.receive_json()
+    assert closed.value.code == 1008

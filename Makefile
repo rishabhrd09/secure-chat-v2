@@ -2,19 +2,30 @@
 PY ?= python3
 EXPORT := PYTHONPATH=src
 
-.PHONY: help install run-api test lint audit demo pki tls-server tls-client clean
+.PHONY: help install run-api migrate test test-postgres coverage lint audit lock demo pki tls-server tls-client clean
 
 help: ## Show commands
 	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | awk 'BEGIN{FS=":.*?## "}{printf "  %-14s %s\n",$$1,$$2}'
 
 install: ## Install project with development tools
-	$(PY) -m pip install -e '.[dev]'
+	$(PY) -m pip install -e '.[dev,postgres]'
 
-run-api: ## Start the FastAPI ciphertext relay on loopback
-	$(EXPORT) $(PY) -m uvicorn secure_chat_foundation.api.app:app --host 127.0.0.1 --port 8000
+run-api: ## Start the relay on loopback (development settings)
+	secure-chat-api
 
-test: ## Run automated security and behavior tests
+migrate: ## Create or upgrade the database schema
+	secure-chat-admin migrate
+
+test: ## Run automated security and behavior tests (SQLite)
 	$(EXPORT) $(PY) -m pytest -q
+
+test-postgres: ## Run the tests against a throwaway PostgreSQL container
+	docker run -d --rm --name sc-test-pg -e POSTGRES_PASSWORD=test-only-password -p 127.0.0.1:55432:5432 postgres:17-alpine
+	until docker exec sc-test-pg pg_isready -U postgres -q; do sleep 1; done
+	SECURE_CHAT_TEST_DATABASE_URL=postgresql+psycopg://postgres:test-only-password@127.0.0.1:55432/postgres $(EXPORT) $(PY) -m pytest -q; status=$$?; docker stop sc-test-pg >/dev/null; exit $$status
+
+coverage: ## Run the tests with branch coverage
+	$(EXPORT) $(PY) -m pytest -q --cov --cov-report=term
 
 lint: ## Run Ruff and mypy
 	ruff check .
@@ -23,6 +34,11 @@ lint: ## Run Ruff and mypy
 audit: ## Run source and dependency checks
 	bandit -q -r src
 	pip-audit
+	pip-audit -r requirements/runtime.txt --disable-pip --require-hashes
+
+lock: ## Re-pin the container's dependencies with hashes (needs uv)
+	uv pip compile pyproject.toml --extra postgres --universal --python-version 3.12 --generate-hashes --no-header --quiet -o requirements/runtime.txt
+	printf 'setuptools>=69\n' | uv pip compile - --universal --python-version 3.12 --generate-hashes --no-header --quiet -o requirements/build.txt
 
 demo: ## Run the complete in-process Alice/Bob demo
 	$(EXPORT) $(PY) scripts/demo_in_process.py

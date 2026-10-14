@@ -1,0 +1,231 @@
+"""Production hardening: invite-only registration, probes, headers, logs and limits."""
+
+from __future__ import annotations
+
+import json
+import logging
+import time
+
+import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy import select
+from sqlalchemy.exc import OperationalError
+
+from secure_chat_foundation.api import app as app_module
+from secure_chat_foundation.api import rate_limit
+from secure_chat_foundation.api.app import INVITE_TOKEN_HEADER, create_app, uvicorn_options
+from secure_chat_foundation.api.logs import JsonFormatter
+from secure_chat_foundation.api.models import AuditEvent, EncryptedMessage, utc_now
+from secure_chat_foundation.config import Settings
+from secure_chat_foundation.crypto.identity import IdentityKeyPair
+from secure_chat_foundation.crypto.session import SessionState
+
+INVITE = "invite-" + "a" * 40
+
+
+def _bundle(device_id: str) -> dict[str, str]:
+    return IdentityKeyPair.generate(device_id).public_bundle().as_dict()
+
+
+def _auth(token: str) -> dict[str, str]:
+    return {"Authorization": f"Bearer {token}"}
+
+
+@pytest.fixture
+def invite_only(make_settings):
+    with TestClient(create_app(make_settings(invite_token=INVITE))) as client:
+        yield client
+
+
+def test_registration_needs_the_invite_token(invite_only):
+    missing = invite_only.post("/v1/devices/register", json=_bundle("alice-device"))
+    wrong = invite_only.post(
+        "/v1/devices/register",
+        json=_bundle("alice-device"),
+        headers={INVITE_TOKEN_HEADER: INVITE[:-1] + "b"},
+    )
+    assert (missing.status_code, wrong.status_code) == (403, 403)
+    right = invite_only.post(
+        "/v1/devices/register",
+        json=_bundle("alice-device"),
+        headers={INVITE_TOKEN_HEADER: INVITE},
+    )
+    assert right.status_code == 201, right.text
+
+
+def test_without_an_invite_the_body_is_never_validated(invite_only):
+    # Malformed bodies and taken device IDs both get the same 403, so an outsider
+    # can neither probe validation nor learn which device IDs exist.
+    assert invite_only.post("/v1/devices/register", json={"device_id": "x"}).status_code == 403
+    invite_only.post(
+        "/v1/devices/register",
+        json=_bundle("alice-device"),
+        headers={INVITE_TOKEN_HEADER: INVITE},
+    )
+    taken = invite_only.post("/v1/devices/register", json=_bundle("alice-device"))
+    assert taken.status_code == 403
+
+
+def test_refused_invites_are_audited(invite_only):
+    invite_only.post("/v1/devices/register", json=_bundle("alice-device"))
+    with invite_only.app.state.session_factory() as session:
+        outcomes = session.scalars(
+            select(AuditEvent.outcome).where(AuditEvent.event_type == "device_registered")
+        ).all()
+    assert outcomes == ["denied_invite"]
+
+
+def test_registration_has_its_own_tight_rate_limit(make_settings):
+    with TestClient(create_app(make_settings(registration_rate_limit=2))) as client:
+        statuses = [
+            client.post("/v1/devices/register", json=_bundle(f"device-{index}")).status_code
+            for index in range(3)
+        ]
+    assert statuses == [201, 201, 429]
+
+
+def test_liveness_and_readiness_probes(relay):
+    assert relay.http.get("/healthz").json() == {"status": "ok"}
+    assert relay.http.get("/readyz").json() == {"status": "ready"}
+
+
+def test_readiness_fails_closed_without_leaking_details(relay, monkeypatch):
+    def unreachable(_session):
+        raise OperationalError("SELECT 1", {}, Exception("connection refused to 10.0.0.5"))
+
+    monkeypatch.setattr(app_module, "ping", unreachable)
+    response = relay.http.get("/readyz")
+    assert response.status_code == 503
+    assert response.json() == {"status": "unavailable"}
+
+
+def test_every_response_carries_a_request_id_and_no_store_headers(relay):
+    response = relay.http.get("/v1/messages/inbox")
+    assert response.status_code == 401
+    assert len(response.headers["x-request-id"]) == 32
+    assert response.headers["cache-control"] == "no-store"
+    assert response.headers["x-content-type-options"] == "nosniff"
+    assert response.headers["referrer-policy"] == "no-referrer"
+
+    upstream = relay.http.get("/healthz", headers={"X-Request-ID": "caddy-0f3a"})
+    assert upstream.headers["x-request-id"] == "caddy-0f3a"
+    forged = relay.http.get("/healthz", headers={"X-Request-ID": "two words"})
+    assert forged.headers["x-request-id"] != "two words"
+
+
+def test_access_and_audit_logs_are_json_and_hold_no_secrets(make_settings, caplog):
+    caplog.set_level(logging.INFO, logger="secure_chat_foundation")
+    with TestClient(create_app(make_settings(invite_token=INVITE))) as client:
+        registered = client.post(
+            "/v1/devices/register",
+            json=_bundle("alice-device"),
+            headers={INVITE_TOKEN_HEADER: INVITE},
+        )
+        token = registered.json()["bearer_token"]
+        assert client.get("/v1/messages/inbox", headers=_auth(token)).status_code == 200
+
+    lines = [JsonFormatter().format(record) for record in caplog.records]
+    for line in lines:
+        assert token not in line
+        assert INVITE not in line
+    events = [json.loads(line) for line in lines]
+    access = [event for event in events if event.get("event") == "http_request"]
+    assert {
+        "method": "GET",
+        "route": "/v1/messages/inbox",
+        "status": 200,
+    }.items() <= access[-1].items()
+    assert access[-1]["request_id"]
+    audit = [event for event in events if event.get("event") == "device_registered"]
+    assert audit[0]["outcome"] == "success"
+    assert audit[0]["device_id"] == "alice-device"
+
+
+def test_docs_can_be_switched_off(make_settings):
+    with TestClient(create_app(make_settings(enable_docs=False))) as client:
+        assert client.get("/docs").status_code == 404
+        assert client.get("/openapi.json").status_code == 404
+
+
+def test_oversized_bodies_are_refused_with_or_without_content_length(make_settings):
+    with TestClient(create_app(make_settings(max_request_bytes=1024))) as client:
+        declared = client.post(
+            "/v1/devices/register",
+            content=b"{" + b" " * 2048 + b"}",
+            headers={"content-type": "application/json"},
+        )
+        chunked = client.post(
+            "/v1/devices/register",
+            content=iter([b"{" + b" " * 700, b" " * 700 + b"}"]),
+            headers={"content-type": "application/json"},
+        )
+    assert declared.status_code == 413
+    assert chunked.status_code == 413
+
+
+def test_uvicorn_runs_with_hardened_options():
+    behind_proxy = uvicorn_options(
+        Settings(
+            host="0.0.0.0",  # noqa: S104 - the container listens on all interfaces
+            forwarded_allow_ips="172.30.0.0/24",
+            log_format="json",
+        )
+    )
+    assert behind_proxy["host"] == "0.0.0.0"  # noqa: S104
+    assert behind_proxy["proxy_headers"] is True
+    assert behind_proxy["forwarded_allow_ips"] == "172.30.0.0/24"
+    assert behind_proxy["server_header"] is False
+    assert behind_proxy["access_log"] is False
+    assert behind_proxy["ws_max_size"] == 64 * 1024
+    assert behind_proxy["log_config"]["handlers"]["stdout"]["formatter"] == "json"
+    # Without a configured proxy, forwarded headers are trusted from loopback only.
+    assert uvicorn_options(Settings())["forwarded_allow_ips"] == "127.0.0.1"
+
+
+def test_finished_rate_limit_windows_are_forgotten(monkeypatch):
+    class Clock:
+        now = 1000.0
+
+        def monotonic(self) -> float:
+            return self.now
+
+    clock = Clock()
+    monkeypatch.setattr(rate_limit, "time", clock)
+    limiter = rate_limit.FixedWindowLimiter(requests=1, window_seconds=60)
+    for host in range(100):
+        limiter.check(f"198.51.100.{host}:inbox")
+    assert len(limiter) == 100
+    clock.now += 61
+    limiter.check("203.0.113.7:inbox")
+    assert len(limiter) == 1
+
+
+def test_the_relay_purges_expired_ciphertext_on_its_own(make_settings):
+    with TestClient(create_app(make_settings(purge_interval_seconds=1))) as client:
+        alice = IdentityKeyPair.generate("alice-device")
+        bob = IdentityKeyPair.generate("bob-device")
+        alice_token = client.post("/v1/devices/register", json=alice.public_bundle().as_dict())
+        client.post("/v1/devices/register", json=bob.public_bundle().as_dict())
+        envelope = SessionState.initiate(alice, bob.public_bundle()).encrypt(b"never fetched")
+        sent = client.post(
+            "/v1/messages",
+            headers=_auth(alice_token.json()["bearer_token"]),
+            json=envelope.as_dict(),
+        )
+        message_id = sent.json()["message_id"]
+        factory = client.app.state.session_factory
+        with factory() as session:
+            row = session.get(EncryptedMessage, message_id)
+            assert row is not None
+            row.created_at = utc_now().replace(year=utc_now().year - 1)
+            session.commit()
+
+        deadline = time.monotonic() + 5
+        disposition = None
+        while time.monotonic() < deadline and disposition != "expired":
+            time.sleep(0.1)
+            with factory() as session:
+                disposition = session.scalar(
+                    select(EncryptedMessage.disposition).where(EncryptedMessage.id == message_id)
+                )
+    assert disposition == "expired"

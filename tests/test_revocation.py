@@ -56,7 +56,8 @@ def test_revoked_device_is_gone_cannot_receive_and_cannot_be_reclaimed(relay):
         assert row.ciphertext_b64 is None
         assert row.disposition == "recipient_revoked"
 
-    assert relay.http.get("/v1/devices/bob-device/bundle").status_code == 410
+    bundle = relay.http.get("/v1/devices/bob-device/bundle", headers=_auth(alice_token))
+    assert bundle.status_code == 410
     later = SessionState.initiate(alice, bob.public_bundle()).encrypt(b"after revocation")
     refused = relay.http.post("/v1/messages", headers=_auth(alice_token), json=later.as_dict())
     assert refused.status_code == 410
@@ -66,11 +67,11 @@ def test_revoked_device_is_gone_cannot_receive_and_cannot_be_reclaimed(relay):
     assert reclaim.status_code == 409
 
 
-def test_operator_can_revoke_a_lost_device(relay, tmp_path, monkeypatch, capsys):
+def test_operator_can_revoke_a_lost_device(relay, monkeypatch, capsys):
     from secure_chat_foundation.api import admin
 
     token = _register(relay.http, IdentityKeyPair.generate("bob-device"))
-    monkeypatch.setenv("SECURE_CHAT_DATABASE_URL", f"sqlite:///{tmp_path / 'relay.db'}")
+    monkeypatch.setenv("SECURE_CHAT_DATABASE_URL", relay.database_url)
     admin.main(["revoke-device", "bob-device", "--reason", "lost"])
     assert "revoked bob-device" in capsys.readouterr().out
     assert relay.http.get("/v1/messages/inbox", headers=_auth(token)).status_code == 401

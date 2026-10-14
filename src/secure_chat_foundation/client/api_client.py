@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from typing import Any
+from urllib.parse import urlsplit
 
 import httpx
 
@@ -11,10 +12,30 @@ from secure_chat_foundation.crypto.session import EncryptedEnvelope
 from secure_chat_foundation.dispositions import Disposition, RejectReason
 
 REQUEST_TIMEOUT_SECONDS = 10
+# A header name, not a secret.
+INVITE_TOKEN_HEADER = "X-Invite-Token"  # noqa: S105  # nosec B105
+_LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
 
 
 class DeviceRevoked(RuntimeError):
     """The relay reports (HTTP 410) that a device has been revoked."""
+
+
+class InviteRequired(RuntimeError):
+    """The relay is invite-only and refused the registration (HTTP 403)."""
+
+
+def require_secure_transport(server_url: str) -> None:
+    """Bearer tokens only travel over HTTPS; plain HTTP is allowed for localhost only."""
+    parts = urlsplit(server_url)
+    if parts.scheme == "https":
+        return
+    if parts.scheme == "http" and parts.hostname in _LOOPBACK_HOSTS:
+        return
+    raise ValueError(
+        f"refusing to send credentials to {server_url!r}: use https:// "
+        "(plain http:// is allowed only for localhost)"
+    )
 
 
 class RelayClient:
@@ -23,7 +44,8 @@ class RelayClient:
     ``http`` lets callers supply the transport.  Production code uses a plain
     ``httpx.Client`` whose timeout applies to every request; tests pass FastAPI's
     ``TestClient`` so the real CLI logic runs against the real application
-    in-process.
+    in-process.  The HTTPS check applies to the real network transport only.
+    To trust a private CA (a test deployment), set ``SSL_CERT_FILE``.
     """
 
     def __init__(
@@ -33,6 +55,8 @@ class RelayClient:
         *,
         http: httpx.Client | None = None,
     ) -> None:
+        if http is None:
+            require_secure_transport(server_url)
         self.server_url = server_url.rstrip("/")
         self.bearer_token = bearer_token
         self._http = http if http is not None else httpx.Client(timeout=REQUEST_TIMEOUT_SECONDS)
@@ -42,17 +66,22 @@ class RelayClient:
             return {}
         return {"Authorization": f"Bearer {self.bearer_token}"}
 
-    def register(self, bundle: PublicBundle) -> str:
+    def register(self, bundle: PublicBundle, *, invite_token: str | None = None) -> str:
+        headers = {INVITE_TOKEN_HEADER: invite_token} if invite_token else {}
         response = self._http.post(
             f"{self.server_url}/v1/devices/register",
+            headers=headers,
             json=bundle.as_dict(),
         )
+        if response.status_code == 403:
+            raise InviteRequired(f"registration refused: {_detail(response)}")
         _raise(response)
         return str(response.json()["bearer_token"])
 
     def get_bundle(self, device_id: str) -> PublicBundle:
         response = self._http.get(
             f"{self.server_url}/v1/devices/{device_id}/bundle",
+            headers=self._headers(),
         )
         _raise(response)
         return PublicBundle.from_dict(dict(response.json()))

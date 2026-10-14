@@ -28,12 +28,13 @@ from secure_chat_foundation.crypto.session import (
 )
 from secure_chat_foundation.dispositions import RejectReason
 
-from .api_client import DeviceRevoked, RelayClient
+from .api_client import DeviceRevoked, InviteRequired, RelayClient
 from .store import LocalState, QuarantineRecord, StateFile, migrate_plaintext_state
 
 DEFAULT_STATE = Path(".secure-chat-client.json")
 # The name of an environment variable, not a secret value.
 PASSPHRASE_ENV = "SECURE_CHAT_PASSPHRASE"  # noqa: S105  # nosec B105
+INVITE_TOKEN_ENV = "SECURE_CHAT_INVITE_TOKEN"  # noqa: S105  # nosec B105
 INBOX_PAGE_SIZE = 100
 MAX_INBOX_PAGES = 50
 
@@ -125,7 +126,7 @@ def main(argv: list[str] | None = None) -> None:
         store = StateFile(args.state, read_passphrase(confirm=False))
         state = store.load()
         if args.command == "register":
-            register(state, store, args.server)
+            register_interactively(state, store, args.server)
         elif args.command == "fingerprint":
             peer = fetch_and_pin(
                 state,
@@ -160,16 +161,35 @@ def register(
     store: StateFile,
     server_url: str,
     *,
+    invite_token: str | None = None,
     http: httpx.Client | None = None,
 ) -> None:
     if state.bearer_token:
         raise RuntimeError("device is already registered in this local state")
     client = RelayClient(server_url, http=http)
-    token = client.register(state.identity.public_bundle())
+    token = client.register(state.identity.public_bundle(), invite_token=invite_token)
     state.server_url = server_url.rstrip("/")
     state.bearer_token = token
     store.save(state)
     print(f"registered {state.identity.device_id!r} at {state.server_url}")
+
+
+def register_interactively(
+    state: LocalState,
+    store: StateFile,
+    server_url: str,
+    *,
+    http: httpx.Client | None = None,
+) -> None:
+    """Register with the invite token from the environment, or ask for one if refused."""
+    invite_token = os.environ.get(INVITE_TOKEN_ENV) or None
+    try:
+        register(state, store, server_url, invite_token=invite_token, http=http)
+    except InviteRequired:
+        if invite_token is not None or not sys.stdin.isatty():
+            raise
+        prompted = getpass.getpass("Invite token: ")
+        register(state, store, server_url, invite_token=prompted, http=http)
 
 
 def fetch_and_pin(

@@ -3,17 +3,27 @@
 The ``Device`` helper drives the real CLI functions (``register``,
 ``send_message``, ``sync_messages``) over FastAPI's ``TestClient``, so tests
 exercise the same code paths as ``secure-chat-client`` without a network.
+
+Set ``SECURE_CHAT_TEST_DATABASE_URL`` to a PostgreSQL URL (any database the
+role may connect to, for example ``.../postgres``) to run every relay test
+against PostgreSQL, one throwaway database per test. Otherwise each test gets
+its own SQLite file.
 """
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+import os
+import uuid
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from sqlalchemy import create_engine, text
+from sqlalchemy.engine import make_url
 
 from secure_chat_foundation.api.app import create_app
 from secure_chat_foundation.client import cli
@@ -30,6 +40,7 @@ FAST_TEST_KDF = KdfParams(time_cost=1, memory_cost_kib=8 * 1024, parallelism=1)
 class Relay:
     app: FastAPI
     http: TestClient
+    database_url: str
 
 
 @dataclass
@@ -52,16 +63,48 @@ class Device:
 
 
 @pytest.fixture
-def relay(tmp_path: Path) -> Iterator[Relay]:
-    settings = Settings(
-        database_url=f"sqlite:///{tmp_path / 'relay.db'}",
-        allowed_origins=("https://chat.test",),
-        rate_limit_requests=100_000,
-        rate_limit_window_seconds=60,
-    )
-    app = create_app(settings)
+def database_url(tmp_path: Path) -> Iterator[str]:
+    server_url = os.environ.get("SECURE_CHAT_TEST_DATABASE_URL")
+    if not server_url:
+        yield f"sqlite:///{tmp_path / 'relay.db'}"
+        return
+    name = f"sc_test_{uuid.uuid4().hex[:16]}"
+    admin = create_engine(server_url, isolation_level="AUTOCOMMIT")
+    with admin.connect() as connection:
+        connection.execute(text(f'CREATE DATABASE "{name}"'))
+    try:
+        yield make_url(server_url).set(database=name).render_as_string(hide_password=False)
+    finally:
+        with admin.connect() as connection:
+            connection.execute(text(f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)'))
+        admin.dispose()
+
+
+@pytest.fixture
+def make_settings(database_url: str) -> Callable[..., Settings]:
+    """Settings for an in-process test relay; keyword arguments override the defaults."""
+
+    def _make(**overrides: Any) -> Settings:
+        values: dict[str, Any] = {
+            "database_url": database_url,
+            "allowed_origins": ("https://chat.test",),
+            "rate_limit_requests": 100_000,
+            "rate_limit_window_seconds": 60,
+            "registration_rate_limit": 100_000,
+            # No background purge thread unless a test asks for one.
+            "purge_interval_seconds": 0,
+        }
+        values.update(overrides)
+        return Settings(**values)
+
+    return _make
+
+
+@pytest.fixture
+def relay(make_settings: Callable[..., Settings], database_url: str) -> Iterator[Relay]:
+    app = create_app(make_settings())
     with TestClient(app) as http:
-        yield Relay(app=app, http=http)
+        yield Relay(app=app, http=http, database_url=database_url)
 
 
 @pytest.fixture

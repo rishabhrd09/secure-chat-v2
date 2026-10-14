@@ -1,7 +1,8 @@
-"""A compact in-process fixed-window limiter suitable for the portfolio demo.
+"""A compact in-process fixed-window limiter.
 
-Production deployments should use a distributed limiter (for example Redis or
-an API gateway) so limits are consistent across workers and instances.
+It is correct for one relay process, which is how this project is deployed.
+Several workers or instances would each count separately; they would need a
+shared limiter (for example Redis or an API gateway).
 """
 
 from __future__ import annotations
@@ -25,10 +26,12 @@ class FixedWindowLimiter:
         self.window_seconds = window_seconds
         self._windows: dict[str, _Window] = {}
         self._lock = threading.Lock()
+        self._last_sweep = time.monotonic()
 
     def check(self, key: str) -> None:
         now = time.monotonic()
         with self._lock:
+            self._sweep_locked(now)
             window = self._windows.get(key)
             if window is None or now - window.started_at >= self.window_seconds:
                 self._windows[key] = _Window(started_at=now, count=1)
@@ -41,3 +44,19 @@ class FixedWindowLimiter:
                     headers={"Retry-After": str(retry_after)},
                 )
             window.count += 1
+
+    def __len__(self) -> int:
+        return len(self._windows)
+
+    def _sweep_locked(self, now: float) -> None:
+        """Forget finished windows once per window, so one key per client IP cannot pile up."""
+        if now - self._last_sweep < self.window_seconds:
+            return
+        self._last_sweep = now
+        stale = [
+            key
+            for key, window in self._windows.items()
+            if now - window.started_at >= self.window_seconds
+        ]
+        for key in stale:
+            del self._windows[key]

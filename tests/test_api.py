@@ -1,25 +1,16 @@
 from __future__ import annotations
 
-from pathlib import Path
-
 import pytest
 from fastapi.testclient import TestClient
 
 from secure_chat_foundation.api.app import create_app
-from secure_chat_foundation.config import Settings
 from secure_chat_foundation.crypto.identity import IdentityKeyPair
 from secure_chat_foundation.crypto.session import SessionState
 
 
 @pytest.fixture
-def client(tmp_path: Path):
-    settings = Settings(
-        database_url=f"sqlite:///{tmp_path / 'test.db'}",
-        allowed_origins=("https://chat.test",),
-        rate_limit_requests=1000,
-        rate_limit_window_seconds=60,
-    )
-    with TestClient(create_app(settings)) as test_client:
+def client(make_settings):
+    with TestClient(create_app(make_settings(rate_limit_requests=1000))) as test_client:
         yield test_client
 
 
@@ -47,10 +38,12 @@ def setup_message(client: TestClient):
 
 def test_registration_and_public_bundle_lookup(client: TestClient):
     alice = IdentityKeyPair.generate("alice-device")
-    register(client, alice)
-    response = client.get("/v1/devices/alice-device/bundle")
+    token = register(client, alice)
+    response = client.get("/v1/devices/alice-device/bundle", headers=auth(token))
     assert response.status_code == 200
     assert response.json() == alice.public_bundle().as_dict()
+    # Only registered devices may read the key directory.
+    assert client.get("/v1/devices/alice-device/bundle").status_code == 401
     duplicate = client.post(
         "/v1/devices/register",
         json=alice.public_bundle().as_dict(),

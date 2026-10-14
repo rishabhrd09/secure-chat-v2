@@ -6,16 +6,25 @@ import asyncio
 
 from fastapi import WebSocket
 
+# A device needs one socket per running client; more is a resource-exhaustion attempt.
+MAX_SOCKETS_PER_DEVICE = 5
+# A recipient that stops reading must not stall the sender's request.
+NOTIFY_TIMEOUT_SECONDS = 2.0
+
 
 class ConnectionManager:
     def __init__(self) -> None:
         self._connections: dict[str, set[WebSocket]] = {}
         self._lock = asyncio.Lock()
 
-    async def register(self, device_id: str, websocket: WebSocket) -> None:
-        """Track an accepted, authenticated socket for notifications."""
+    async def register(self, device_id: str, websocket: WebSocket) -> bool:
+        """Track an accepted, authenticated socket; False if the device has too many."""
         async with self._lock:
-            self._connections.setdefault(device_id, set()).add(websocket)
+            sockets = self._connections.setdefault(device_id, set())
+            if len(sockets) >= MAX_SOCKETS_PER_DEVICE:
+                return False
+            sockets.add(websocket)
+            return True
 
     async def disconnect(self, device_id: str, websocket: WebSocket) -> None:
         async with self._lock:
@@ -42,8 +51,8 @@ class ConnectionManager:
         stale: list[WebSocket] = []
         for websocket in targets:
             try:
-                await websocket.send_json(payload)
-            except RuntimeError:
+                await asyncio.wait_for(websocket.send_json(payload), NOTIFY_TIMEOUT_SECONDS)
+            except (RuntimeError, TimeoutError):
                 stale.append(websocket)
         for websocket in stale:
             await self.disconnect(device_id, websocket)

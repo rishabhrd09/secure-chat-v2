@@ -2,6 +2,8 @@
 
 These run directly against the relay database (``SECURE_CHAT_DATABASE_URL``),
 so they are for the operator's machine or a scheduled job, never for clients.
+``migrate`` needs a role that may change the schema; the others only read and
+write rows, like the relay itself.
 """
 
 from __future__ import annotations
@@ -10,7 +12,13 @@ import argparse
 
 from secure_chat_foundation.config import Settings
 
-from .db import create_database_engine, create_session_factory, initialise_database
+from .db import (
+    SchemaOutdated,
+    create_database_engine,
+    create_session_factory,
+    initialise_database,
+    migrate,
+)
 from .models import Device
 from .retention import purge_expired
 from .revocation import OPERATOR_REASONS, revoke_device
@@ -22,6 +30,9 @@ def build_parser() -> argparse.ArgumentParser:
         description="Operator commands for the Secure Chat relay database.",
     )
     subparsers = parser.add_subparsers(dest="command", required=True)
+    subparsers.add_parser(
+        "migrate", help="create or upgrade the database schema (run before a new release)"
+    )
     purge = subparsers.add_parser(
         "purge", help="expire undelivered ciphertext and delete old tombstones"
     )
@@ -46,9 +57,19 @@ def main(argv: list[str] | None = None) -> None:
     args = build_parser().parse_args(argv)
     settings = Settings.from_env()
     engine = create_database_engine(settings.database_url)
-    initialise_database(engine)
-    factory = create_session_factory(engine)
     try:
+        try:
+            if args.command == "migrate":
+                before, after = migrate(engine)
+                if before == after:
+                    print(f"database schema is current (revision {after})")
+                else:
+                    print(f"database schema upgraded from {before or 'empty'} to {after}")
+                return
+            initialise_database(engine, auto_migrate=settings.migrate_on_startup)
+        except SchemaOutdated as exc:
+            raise SystemExit(f"error: {exc}") from exc
+        factory = create_session_factory(engine)
         if args.command == "purge":
             with factory() as session:
                 result = purge_expired(

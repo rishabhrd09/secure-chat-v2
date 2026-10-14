@@ -5,7 +5,8 @@ from __future__ import annotations
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from .models import AuditEvent, Device, EncryptedMessage, utc_now
+from .audit import record_audit
+from .models import Device, EncryptedMessage, utc_now
 from .retention import purge_content
 
 OPERATOR_REASONS = ("lost", "compromised", "retired", "policy")
@@ -31,13 +32,12 @@ def revoke_device(session: Session, device: Device, *, revoked_by: str, reason: 
     ).all()
     for row in pending:
         purge_content(row, disposition="recipient_revoked", now=now)
-    session.add(
-        AuditEvent(
-            actor_device_id=device.id if revoked_by == "self" else None,
-            event_type="device_revoked",
-            outcome=f"{revoked_by}:{reason}",
-            resource_id=device.id,
-        )
+    record_audit(
+        session,
+        event_type="device_revoked",
+        outcome=f"{revoked_by}:{reason}",
+        actor_device_id=device.id if revoked_by == "self" else None,
+        resource_id=device.id,
     )
     session.commit()
     return len(pending)
