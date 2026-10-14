@@ -6,7 +6,7 @@ resource "aws_ecr_repository" "relay" {
 
   name                 = "${var.name}-relay"
   image_tag_mutability = "IMMUTABLE"
-  force_delete         = false
+  force_delete         = var.allow_destroy_with_data
 
   image_scanning_configuration {
     scan_on_push = true

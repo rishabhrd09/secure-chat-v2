@@ -66,6 +66,10 @@ services:
   relay:
     <<: *hardening
     image: ${RELAY_IMAGE:?set RELAY_IMAGE in release.env}
+    # The relay reads its secrets at start; a rotated secret changes this hash, and
+    # `up` then recreates the container (bin/secure-chat-deploy computes it).
+    labels:
+      org.secure-chat.secrets-sha256: ${SECRETS_SHA256:-unknown}
     environment:
       SECURE_CHAT_ENV: production
       # A role that can read and write rows but cannot change the schema.

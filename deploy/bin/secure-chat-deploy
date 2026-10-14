@@ -82,6 +82,9 @@ main() {
   . "$STACK_DIR/release.env"
   set +a
   secure-chat-secrets
+  SECRETS_SHA256=$(cat "$SECRETS_DIR/invite_token" "$SECRETS_DIR/db_app_password" |
+    sha256sum | cut -d ' ' -f 1)
+  export SECRETS_SHA256
   registry_login
   compose pull --quiet
   compose up --detach --wait relay

@@ -64,6 +64,12 @@ variable "create_ecr_repository" {
   default     = true
 }
 
+variable "allow_destroy_with_data" {
+  description = "Let `terraform destroy` delete the bucket (backups) and registry (images) even when not empty. Apply with this set to true, then destroy."
+  type        = bool
+  default     = false
+}
+
 variable "budget_alert_email" {
   description = "If set, AWS Budgets emails this address at 80% (actual) and 100% (forecast) of the monthly budget."
   type        = string

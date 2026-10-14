@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+# Run the relay's operator CLI inside the running relay container, as the
+# relay's database role (rows only, no schema changes):
+#   sudo secure-chat-admin revoke-device bob-laptop --reason lost
+#   sudo secure-chat-admin purge
+# Schema migrations run as the owner role instead: secure-chat-deploy does that.
+set -euo pipefail
+
+STACK_DIR=${STACK_DIR:-/opt/secure-chat/stack}
+ENV_FILE=${ENV_FILE:-$STACK_DIR/release.env}
+
+exec docker compose --project-directory "$STACK_DIR" --env-file "$ENV_FILE" \
+  exec -T relay secure-chat-admin "$@"

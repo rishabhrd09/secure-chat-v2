@@ -6,8 +6,8 @@
 #trivy:ignore:AWS-0089
 resource "aws_s3_bucket" "relay" {
   bucket_prefix = "${var.name}-"
-  # Keep backups when the stack is destroyed; empty the bucket by hand to delete it.
-  force_destroy = false
+  # Backups survive `terraform destroy` unless allow_destroy_with_data is set first.
+  force_destroy = var.allow_destroy_with_data
 }
 
 resource "aws_s3_bucket_public_access_block" "relay" {
@@ -175,6 +175,7 @@ locals {
     "compose.yaml",
     "Caddyfile",
     "postgres/initdb/10-roles.sh",
+    "bin/secure-chat-admin",
     "bin/secure-chat-deploy",
     "bin/secure-chat-secrets",
     "bin/secure-chat-backup",
