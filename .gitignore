@@ -20,3 +20,8 @@ coverage.xml
 htmlcov/
 .coverage
 .rehearsal/
+# Terraform: commit .terraform.lock.hcl, never state or variable files.
+deploy/terraform/.terraform/
+*.tfstate
+*.tfstate.*
+deploy/terraform/terraform.tfvars

@@ -1,0 +1,60 @@
+#!/bin/bash
+# First boot of the relay host (Amazon Linux 2023). Output: /var/log/cloud-init-output.log
+# Everything after this bootstrap comes from S3 through secure-chat-deploy.
+set -euxo pipefail
+
+dnf install -y docker dnf-automatic
+
+# Security patches: follow the newest Amazon Linux release, apply security updates daily.
+echo latest > /etc/dnf/vars/releasever
+sed -i -e 's/^upgrade_type *=.*/upgrade_type = security/' \
+  -e 's/^apply_updates *=.*/apply_updates = yes/' /etc/dnf/automatic.conf
+systemctl enable --now dnf-automatic.timer
+
+# Docker Compose is not packaged for Amazon Linux 2023: a pinned release, checksum-verified.
+arch=$(uname -m)
+case "$arch" in
+  aarch64) sum="${compose_sha256["aarch64"]}" ;;
+  x86_64) sum="${compose_sha256["x86_64"]}" ;;
+  *) echo "unsupported architecture: $arch" >&2; exit 1 ;;
+esac
+curl -fsSL --retry 5 -o /tmp/docker-compose \
+  "https://github.com/docker/compose/releases/download/v${compose_version}/docker-compose-linux-$arch"
+echo "$sum  /tmp/docker-compose" | sha256sum --check --strict
+install -D -m 0755 /tmp/docker-compose /usr/local/lib/docker/cli-plugins/docker-compose
+rm -f /tmp/docker-compose
+
+# live-restore keeps containers running while a security update restarts dockerd.
+mkdir -p /etc/docker
+cat > /etc/docker/daemon.json <<'JSON'
+{
+  "live-restore": true,
+  "no-new-privileges": true,
+  "log-driver": "json-file",
+  "log-opts": { "max-size": "10m", "max-file": "5" }
+}
+JSON
+systemctl enable --now docker
+
+# 1 GiB of swap: headroom for Postgres on a 2 GiB instance.
+if [ ! -f /swapfile ]; then
+  dd if=/dev/zero of=/swapfile bs=1M count=1024 status=none
+  chmod 0600 /swapfile
+  mkswap /swapfile
+  echo '/swapfile none swap defaults 0 0' >> /etc/fstab
+fi
+swapon -a
+
+install -d -m 0755 /etc/secure-chat
+cat > /etc/secure-chat/bootstrap.env <<ENV
+CONFIG_URI=s3://${bucket}/config
+AWS_REGION=${region}
+ENV
+
+aws s3 cp "s3://${bucket}/config/bin/secure-chat-deploy" /usr/local/bin/secure-chat-deploy \
+  --region "${region}" --only-show-errors
+chmod 0755 /usr/local/bin/secure-chat-deploy
+/usr/local/bin/secure-chat-deploy --install-only
+# The full deploy can wait for DNS, so it runs as a service instead of blocking first boot.
+# Follow it with: journalctl -u secure-chat -f
+systemctl start --no-block secure-chat.service

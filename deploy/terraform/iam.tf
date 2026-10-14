@@ -1,0 +1,110 @@
+# The instance role: what the relay host may do in AWS, and nothing else.
+# The containers cannot use it: instance metadata allows one network hop
+# (http_put_response_hop_limit = 1), so only processes on the host reach it.
+
+data "aws_caller_identity" "current" {}
+
+data "aws_iam_policy_document" "assume_ec2" {
+  statement {
+    actions = ["sts:AssumeRole"]
+
+    principals {
+      type        = "Service"
+      identifiers = ["ec2.amazonaws.com"]
+    }
+  }
+}
+
+resource "aws_iam_role" "relay" {
+  name               = "${var.name}-relay"
+  assume_role_policy = data.aws_iam_policy_document.assume_ec2.json
+}
+
+# Session Manager and Run Command (no SSH). This AWS-managed policy also allows
+# reading any SSM parameter in the account; use a dedicated AWS account for the
+# relay (docs/DEPLOYMENT.md) so that "any" means only this stack's parameters.
+resource "aws_iam_role_policy_attachment" "ssm_core" {
+  role       = aws_iam_role.relay.name
+  policy_arn = "arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore"
+}
+
+data "aws_iam_policy_document" "relay" {
+  statement {
+    sid       = "ReadStackConfig"
+    actions   = ["s3:GetObject"]
+    resources = ["${aws_s3_bucket.relay.arn}/config/*"]
+  }
+
+  statement {
+    sid       = "ListConfigAndBackups"
+    actions   = ["s3:ListBucket"]
+    resources = [aws_s3_bucket.relay.arn]
+
+    condition {
+      test     = "StringLike"
+      variable = "s3:prefix"
+      values   = ["config/*", "backups/*", "config/", "backups/"]
+    }
+  }
+
+  # Write and read backups, but never delete them: a compromised host cannot wipe
+  # the backup history (versioning keeps overwritten objects too).
+  statement {
+    sid       = "WriteAndReadBackups"
+    actions   = ["s3:PutObject", "s3:GetObject"]
+    resources = ["${aws_s3_bucket.relay.arn}/backups/*"]
+  }
+
+  # S3 objects and SSM secrets are encrypted with the stack's key; the role may use
+  # it only through those two services.
+  statement {
+    sid       = "UseStackKey"
+    actions   = ["kms:Decrypt", "kms:Encrypt", "kms:GenerateDataKey"]
+    resources = [aws_kms_key.relay.arn]
+
+    condition {
+      test     = "StringEquals"
+      variable = "kms:ViaService"
+      values   = ["s3.${var.region}.amazonaws.com", "ssm.${var.region}.amazonaws.com"]
+    }
+  }
+
+  statement {
+    sid     = "StackSecrets"
+    actions = ["ssm:GetParameter", "ssm:PutParameter"]
+    resources = [
+      "arn:aws:ssm:${var.region}:${data.aws_caller_identity.current.account_id}:parameter${local.ssm_prefix}/*",
+    ]
+  }
+
+  dynamic "statement" {
+    for_each = var.create_ecr_repository ? [1] : []
+
+    content {
+      sid       = "PullRelayImage"
+      actions   = ["ecr:BatchGetImage", "ecr:GetDownloadUrlForLayer", "ecr:BatchCheckLayerAvailability"]
+      resources = [aws_ecr_repository.relay[0].arn]
+    }
+  }
+
+  dynamic "statement" {
+    for_each = var.create_ecr_repository ? [1] : []
+
+    content {
+      sid       = "EcrLogin"
+      actions   = ["ecr:GetAuthorizationToken"]
+      resources = ["*"]
+    }
+  }
+}
+
+resource "aws_iam_role_policy" "relay" {
+  name   = "${var.name}-relay"
+  role   = aws_iam_role.relay.id
+  policy = data.aws_iam_policy_document.relay.json
+}
+
+resource "aws_iam_instance_profile" "relay" {
+  name = "${var.name}-relay"
+  role = aws_iam_role.relay.name
+}

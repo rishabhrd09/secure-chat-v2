@@ -1,0 +1,94 @@
+variable "region" {
+  description = "AWS region. Mumbai is closest to users in India."
+  type        = string
+  default     = "ap-south-1"
+}
+
+variable "name" {
+  description = "Prefix for resource names, and the SSM parameter path (/<name>/...)."
+  type        = string
+  default     = "secure-chat"
+
+  validation {
+    condition     = can(regex("^[a-z][a-z0-9-]{2,24}$", var.name))
+    error_message = "Use 3-25 lowercase letters, digits or dashes, starting with a letter."
+  }
+}
+
+variable "domain" {
+  description = "Public hostname of the relay, for example yourname.duckdns.org."
+  type        = string
+
+  validation {
+    condition     = can(regex("^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\\.)+[a-z]{2,}$", var.domain))
+    error_message = "Use a lowercase DNS hostname such as yourname.duckdns.org."
+  }
+}
+
+variable "relay_image" {
+  description = <<-EOT
+    Relay image pinned by digest (registry/repository@sha256:...). Leave empty on the
+    first apply: everything except the instance is created, so you can point DNS at
+    the Elastic IP and push the image first.
+  EOT
+  type        = string
+  default     = ""
+
+  validation {
+    condition     = var.relay_image == "" || can(regex("^[^@\\s]+@sha256:[0-9a-f]{64}$", var.relay_image))
+    error_message = "Pin the image by digest (…@sha256:<64 hex>), never by a mutable tag."
+  }
+}
+
+variable "instance_type" {
+  description = "EC2 instance type. t4g (Graviton, arm64) is the cheapest fit; x86 types work too."
+  type        = string
+  default     = "t4g.small"
+}
+
+variable "root_volume_size_gb" {
+  description = "Encrypted gp3 root volume; holds the OS, images and the Postgres volume."
+  type        = number
+  default     = 20
+}
+
+variable "backup_retention_days" {
+  description = "Days to keep nightly database backups in S3."
+  type        = number
+  default     = 30
+}
+
+variable "create_ecr_repository" {
+  description = "Create a private ECR repository to push the relay image to."
+  type        = bool
+  default     = true
+}
+
+variable "budget_alert_email" {
+  description = "If set, AWS Budgets emails this address at 80% (actual) and 100% (forecast) of the monthly budget."
+  type        = string
+  default     = ""
+}
+
+variable "monthly_budget_usd" {
+  description = "Monthly cost budget for the alert above, in US dollars."
+  type        = number
+  default     = 20
+}
+
+# Docker Compose is not packaged for Amazon Linux 2023, so it is downloaded from
+# GitHub and verified against these SHA-256 sums (from the release's checksums.txt).
+variable "compose_version" {
+  description = "Docker Compose release installed on the instance."
+  type        = string
+  default     = "5.5.1"
+}
+
+variable "compose_sha256" {
+  description = "SHA-256 of the docker-compose-linux-<arch> binary for compose_version."
+  type        = map(string)
+  default = {
+    aarch64 = "732e3a84c1a0f67256ce80bc2598a24546b10ca05f9faa97efceb1171ece2ef7"
+    x86_64  = "db1889184726840f75c4f9c001048430d4f25b3be3cb084d3ddd762bc0aed576"
+  }
+}
