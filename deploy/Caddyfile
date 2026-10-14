@@ -7,6 +7,16 @@
 	servers {
 		protocols h1 h2
 	}
+	# Error logs (for example a 502 while the relay restarts) record the whole request
+	# and bypass the access-log filter below, so they need the same filter. Found by
+	# the rehearsal, which now fails an invited registration on purpose to check it.
+	log default {
+		output stderr
+		format filter {
+			wrap json
+			request>headers>X-Invite-Token delete
+		}
+	}
 	# Empty in production; the local rehearsal sets "local_certs" (Caddy's own CA).
 	{$CADDY_EXTRA_GLOBAL_OPTIONS}
 }

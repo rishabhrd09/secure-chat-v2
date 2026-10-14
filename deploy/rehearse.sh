@@ -107,6 +107,19 @@ EOF
   fi
   echo "restore drill passed: $after devices back after deleting every row"
 
+  echo "==> an invited registration that fails at the proxy (relay stopped)"
+  # Error paths log differently from successful requests: make one happen, so the
+  # leak gate below also covers Caddy's error log.
+  compose stop relay >/dev/null 2>&1
+  (umask 077 && printf 'X-Invite-Token: %s\n' "$(cat "$work/secrets/invite_token")" >"$work/invite.header")
+  local status
+  status=$(curl -s -o /dev/null -w '%{http_code}' --cacert "$work/caddy-root.crt" \
+    -H @"$work/invite.header" -H 'content-type: application/json' -d '{}' \
+    https://localhost:8443/v1/devices/register)
+  rm -f "$work/invite.header"
+  echo "the proxy answered $status while the relay was down"
+  compose up --detach --wait relay >/dev/null 2>&1
+
   echo "==> no secret appears in any container log"
   local logs leaked=0
   logs=$(compose logs --no-color 2>&1)

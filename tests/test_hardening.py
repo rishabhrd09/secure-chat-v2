@@ -329,3 +329,19 @@ def test_database_errors_do_not_carry_bound_values(database_url):
         assert secret_digest not in str(raised.value)
     finally:
         engine.dispose()
+
+
+def test_postgres_connections_fail_fast(monkeypatch):
+    from secure_chat_foundation.api import db
+
+    captured = {}
+
+    def fake_create_engine(url, **kwargs):
+        captured.update(kwargs)
+        return object()
+
+    monkeypatch.setattr(db, "create_engine", fake_create_engine)
+    db.create_database_engine("postgresql+psycopg://app@postgres:5432/secure_chat")
+    assert captured["connect_args"] == {"connect_timeout": 5}
+    assert captured["pool_pre_ping"] is True
+    assert captured["hide_parameters"] is True

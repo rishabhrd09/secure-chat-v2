@@ -7,7 +7,8 @@
 services:
   caddy:
     environment:
-      CADDY_EXTRA_GLOBAL_OPTIONS: local_certs
+      # Caddy's own CA, without trying to install it into the container's trust store.
+      CADDY_EXTRA_GLOBAL_OPTIONS: "local_certs\nskip_install_trust"
       CADDY_SITE_ADDRESSES: "chat.rehearsal.test, localhost"
     ports: !override
       - "127.0.0.1:8080:80"

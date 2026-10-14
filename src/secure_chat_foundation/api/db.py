@@ -37,6 +37,9 @@ def create_database_engine(database_url: str) -> Engine:
     return create_engine(
         database_url,
         hide_parameters=True,
+        # Fail in 5 s when the database does not answer, instead of the operating
+        # system's TCP timeout (75 s on macOS, about 2 minutes on Linux) per request.
+        connect_args={"connect_timeout": 5},
         # Survive a database restart without handing the app a dead connection.
         pool_pre_ping=True,
         pool_size=5,
