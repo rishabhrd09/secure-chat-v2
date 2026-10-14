@@ -8,6 +8,7 @@ import logging
 import time
 
 import pytest
+from fastapi import HTTPException
 from fastapi.testclient import TestClient
 from sqlalchemy import select, text
 from sqlalchemy.exc import IntegrityError, OperationalError
@@ -240,6 +241,28 @@ def test_finished_rate_limit_windows_are_forgotten(monkeypatch):
     clock.now += 61
     limiter.check("203.0.113.7:inbox")
     assert len(limiter) == 1
+
+
+def test_retry_after_is_never_too_early(monkeypatch):
+    # Found by the end-to-end checks: with 39.7 s left the relay said "39", so a
+    # client that waited exactly that long was refused again.
+    class Clock:
+        now = 1000.0
+
+        def monotonic(self) -> float:
+            return self.now
+
+    clock = Clock()
+    monkeypatch.setattr(rate_limit, "time", clock)
+    limiter = rate_limit.FixedWindowLimiter(requests=1, window_seconds=60)
+    limiter.check("203.0.113.7:register")
+    clock.now += 20.3
+    with pytest.raises(HTTPException) as refused:
+        limiter.check("203.0.113.7:register")
+    retry_after = int(refused.value.headers["Retry-After"])
+    assert retry_after == 40
+    clock.now += retry_after
+    limiter.check("203.0.113.7:register")
 
 
 def test_the_relay_purges_expired_ciphertext_on_its_own(make_settings):

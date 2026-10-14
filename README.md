@@ -209,7 +209,7 @@ The client validates Bob's SAN, both sides require certificates from the private
 - the client refuses plain HTTP to remote hosts.
 
 **Deployed stack (`deploy/rehearse.sh`, in CI)**
-- 24 smoke checks through Caddy: TLS, headers, invite-only, WSS, BOLA, spoofing, the E2EE round trip, revocation;
+- 57 end-to-end checks through Caddy, covering every endpoint and its main error responses: TLS, headers, invite-only, the key directory, WSS rules, BOLA, spoofing, idempotency, paging, the E2EE round trip, revocation;
 - isolation and database least privilege; backup and restore drill; no secrets in any log.
 
 **TLS lab**
@@ -230,7 +230,7 @@ src/secure_chat_foundation/
 └── dispositions.py   delivery/rejection vocabulary shared by relay and client
 
 tests/                attack and behaviour tests (in-process relay + real CLI code)
-scripts/              portfolio demo; smoke test against a live relay
+scripts/              portfolio demo; end-to-end checks against a live relay
 deploy/               Compose stack, Caddyfile, host scripts, systemd units,
 │                     local rehearsal (rehearse.sh)
 └── terraform/        AWS: VPC, EC2, IAM, KMS, S3, SSM, ECR

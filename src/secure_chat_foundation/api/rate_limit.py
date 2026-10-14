@@ -7,6 +7,7 @@ shared limiter (for example Redis or an API gateway).
 
 from __future__ import annotations
 
+import math
 import threading
 import time
 from dataclasses import dataclass
@@ -37,7 +38,8 @@ class FixedWindowLimiter:
                 self._windows[key] = _Window(started_at=now, count=1)
                 return
             if window.count >= self.requests:
-                retry_after = max(1, int(self.window_seconds - (now - window.started_at)))
+                # Round up: a client that waits exactly this long must find the window over.
+                retry_after = max(1, math.ceil(self.window_seconds - (now - window.started_at)))
                 raise HTTPException(
                     status_code=status.HTTP_429_TOO_MANY_REQUESTS,
                     detail="rate limit exceeded",

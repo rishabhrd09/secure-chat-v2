@@ -13,6 +13,7 @@
   - Database errors could copy bound values into exception messages (`hide_parameters`).
   - The compromised-host case: backups are now write-once (`If-None-Match` is required by the instance role), and a restore runs as the schema owner instead of the superuser.
   - The smoke test's WebSocket refusal checks passed even with the Origin check removed. They now require a 403 to the upgrade itself.
+  - Found by the end-to-end checks: `Retry-After` was rounded down, so a client that waited exactly as told was refused again. It is rounded up now.
   - The Postgres health check could pass during first-time initialisation; it now checks over TCP.
   - A Docker restart (a security update) would have stopped and redeployed the stack. The unit no longer depends on `docker.service` that way, and a reboot starts the last deployed release instead of pulling in undeployed changes.
   - `gw_priority` needs Docker 28, but Amazon Linux 2023 ships Docker 25; it is gone.
@@ -24,7 +25,7 @@
 - `/readyz`, JSON logs with request IDs, audit events mirrored to the log, no-store and nosniff headers, a request-body limit, and an hourly in-process retention purge.
 - Secrets can be read from files (`*_FILE`); `repr(Settings)` hides them.
 - The deployment: a hardened Alpine image built from hash-pinned wheels; a Compose stack (Caddy with TLS 1.3 and hybrid post-quantum key exchange, the relay, PostgreSQL 17) with internal networks and read-only containers; host scripts for deploy, secrets, backup, restore and operator commands; systemd units; Terraform for AWS. (ADR-012)
-- `scripts/smoke_test.py` (24 checks against a live relay) and `deploy/rehearse.sh` (the production stack locally, with isolation, restore and leak gates).
+- `scripts/smoke_test.py` (57 end-to-end checks against a live relay: every endpoint, with its main error responses) and `deploy/rehearse.sh` (the production stack locally, with isolation, restore and leak gates).
 - CI: the tests on PostgreSQL, coverage, image and IaC scans, the rehearsal, Terraform and ShellCheck. A release workflow that scans, then signs, with SBOM and provenance. CodeQL. Dependabot with a cooldown. Every action is SHA-pinned.
 - `docs/DEPLOYMENT.md`, `docs/HANDS_ON_LAB.md`, ADRs 012–014, deployment sections in the threat model and claims.
 

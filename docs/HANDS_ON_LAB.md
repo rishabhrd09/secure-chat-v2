@@ -102,7 +102,7 @@ Run each attack, note the response, then find the line that refuses it.
 |---|---|---|---|---|
 | C1 | Register without an invite | `curl -s -w ' %{http_code}\n' -H 'content-type: application/json' -d 'not even json' $R/v1/devices/register` | `403`, before the body is even read | `api/app.py` `check_registration_allowed` |
 | C2 | Enumerate the key directory | `curl -s -w ' %{http_code}\n' $R/v1/devices/alice-lab/bundle` | `401` | `api/app.py` `get_bundle` |
-| C3 | Oversized body | `head -c 300000 /dev/zero \| curl -s -o /dev/null -w '%{http_code}\n' --data-binary @- $R/v1/devices/register` | `413` from Caddy; the relay never sees it | `deploy/Caddyfile` `request_body` |
+| C3 | Oversized body | `head -c 300000 /dev/zero \| curl -s -o /dev/null -w '%{http_code}\n' --data-binary @- $R/v1/devices/register` | `413`, before the body is read: the relay refuses a declared size over 256 KiB, and Caddy cuts off any body that streams past 256 KB | `BodySizeLimit` in `api/app.py`; `request_body` in `deploy/Caddyfile` |
 | C4 | Downgrade to TLS 1.2 | `curl -s --tls-max 1.2 $R/healthz; echo $?` | exit code `35`: handshake refused | `deploy/Caddyfile` `protocols tls1.3` |
 | C5 | Brute-force invites | Run C1 eleven times in a minute | `429` from the eleventh, and every refusal is an `audit` line with outcome `denied_invite` | `registration_rate_limit` in `config.py` |
 | C6 | Change the schema as the relay | `dc exec -T -e PGPASSWORD="$(cat .rehearsal/secrets/db_app_password)" postgres psql "host=127.0.0.1 user=secure_chat_app dbname=secure_chat" -c 'DROP TABLE devices'` | `must be owner of table devices` | `deploy/postgres/initdb/10-roles.sh` |

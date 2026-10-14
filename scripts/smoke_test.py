@@ -1,20 +1,24 @@
 #!/usr/bin/env python3
-"""Smoke and security checks against a running relay, over the real network.
+"""End-to-end checks against a running relay, over the real network.
 
     SECURE_CHAT_INVITE_TOKEN=... python scripts/smoke_test.py --url https://chat.example.org
 
 The invite token comes from SECURE_CHAT_INVITE_TOKEN or --invite-token-file.
 To trust a private CA (the local rehearsal), set SSL_CERT_FILE.
 
-The script registers two throwaway devices and exchanges an end-to-end
-encrypted message through the relay, with a WebSocket hint. It then runs the
-negative checks a reviewer would try, and revokes both devices at the end.
-Exit status 0 means every check passed. It never prints secrets.
+Every endpoint is exercised, with its main success and error responses: the
+transport and edge, registration, the key directory, messaging (REST and
+WebSocket), acknowledgements, revocation. Real CLI code exchanges an
+end-to-end encrypted message. Three throwaway devices are registered and all
+are revoked by the end, so it is safe to run against production; it uses 8 of
+the 10 registrations a client IP may make per minute, and waits if it hits
+the limit. Exit status 0 means every check passed. It never prints secrets.
 """
 
 from __future__ import annotations
 
 import argparse
+import base64
 import contextlib
 import io
 import json
@@ -27,28 +31,42 @@ import tempfile
 import time
 from collections.abc import Callable, Iterator
 from pathlib import Path
+from typing import Any, TypeVar
 from urllib.parse import urlsplit
 
 import httpx
-from websockets.exceptions import InvalidStatus
-from websockets.sync.client import connect
+from websockets.exceptions import ConnectionClosed, InvalidStatus
+from websockets.sync.client import ClientConnection, connect
+from websockets.typing import Origin
 
 from secure_chat_foundation.client import cli
-from secure_chat_foundation.client.store import KdfParams, StateFile
+from secure_chat_foundation.client.store import KdfParams, LocalState, StateFile
+from secure_chat_foundation.crypto.identity import IdentityKeyPair
 from secure_chat_foundation.crypto.session import SessionState
 
 # Throwaway devices; the weakest KDF the store accepts keeps the run quick.
 SMOKE_KDF = KdfParams(time_cost=1, memory_cost_kib=8 * 1024, parallelism=1)
+INVITE_HEADER = "X-Invite-Token"
+# The relay allows 128 KiB of ciphertext; this is just over, but under the edge's body limit.
+OVERSIZED_CIPHERTEXT = 129 * 1024
+T = TypeVar("T")
 
 
 class Checks:
     def __init__(self) -> None:
+        self.passed = 0
         self.failures = 0
 
     def check(self, name: str, condition: bool, detail: str = "") -> None:
         mark = "PASS" if condition else "FAIL"
-        self.failures += 0 if condition else 1
+        if condition:
+            self.passed += 1
+        else:
+            self.failures += 1
         print(f"  [{mark}] {name}" + (f" ({detail})" if detail else ""))
+
+    def status(self, name: str, response: httpx.Response, expected: int) -> None:
+        self.check(name, response.status_code == expected, str(response.status_code))
 
     def attempt(self, name: str, action: Callable[[], str | None]) -> None:
         try:
@@ -81,7 +99,40 @@ def quiet() -> Iterator[None]:
         yield
 
 
-def refused_before_upgrade(url: str, *, origin: str) -> tuple[bool, str]:
+def bearer(token: str | None) -> dict[str, str]:
+    return {"Authorization": f"Bearer {token}"}
+
+
+def wait_out_rate_limit(response: httpx.Response) -> bool:
+    """On 429, sleep for Retry-After (at most a minute) and report that a retry is due."""
+    if response.status_code != 429:
+        return False
+    wait = min(int(response.headers.get("retry-after", "60")), 65) + 1
+    print(f"  (rate limited; waiting {wait} s, as Retry-After asks)")
+    time.sleep(wait)
+    return True
+
+
+def register_raw(http: httpx.Client, base: str, **kwargs: Any) -> httpx.Response:
+    response = http.post(f"{base}/v1/devices/register", **kwargs)
+    if wait_out_rate_limit(response):
+        response = http.post(f"{base}/v1/devices/register", **kwargs)
+    return response
+
+
+def retry_rate_limited(action: Callable[[], T]) -> T:
+    """The CLI raises on 429; wait once and retry."""
+    try:
+        return action()
+    except RuntimeError as exc:
+        if "(429)" not in str(exc):
+            raise
+        print("  (registration rate limit reached; waiting a minute)")
+        time.sleep(61)
+        return action()
+
+
+def refused_before_upgrade(url: str, *, origin: Origin) -> tuple[bool, str]:
     """Pass only on an HTTP 403 to the upgrade itself.
 
     Any close after the upgrade proves nothing: the relay closes every socket
@@ -92,6 +143,19 @@ def refused_before_upgrade(url: str, *, origin: str) -> tuple[bool, str]:
             return False, "upgrade accepted"
     except InvalidStatus as exc:
         return exc.response.status_code == 403, f"HTTP {exc.response.status_code}"
+
+
+def closed_by_policy(websocket: ClientConnection, *, wait: float = 10) -> tuple[bool, str]:
+    """True when the relay closes the socket with 1008 (policy violation)."""
+    try:
+        frame = websocket.recv(timeout=wait)
+    except ConnectionClosed as exc:
+        code = exc.rcvd.code if exc.rcvd else None
+        reason = exc.rcvd.reason if exc.rcvd else ""
+        return code == 1008, f"{code} {reason}".strip()
+    except TimeoutError:
+        return False, "still open"
+    return False, f"unexpected frame {str(frame)[:60]}"
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -105,7 +169,7 @@ def main(argv: list[str] | None = None) -> int:
     if parts.scheme != "https" or not parts.hostname:
         parser.error("--url must be an https:// URL")
     host, port = parts.hostname, parts.port or 443
-    origin = f"https://{parts.netloc}"
+    origin = Origin(f"https://{parts.netloc}")
     ws_url = f"wss://{parts.netloc}/v1/ws"
     invite = (
         args.invite_token_file.read_text(encoding="utf-8").strip()
@@ -117,8 +181,20 @@ def main(argv: list[str] | None = None) -> int:
 
     checks = Checks()
     http = httpx.Client(verify=tls_context(), timeout=15)
-    print(f"Smoke test against {base}")
+    started = time.monotonic()
+    print(f"End-to-end checks against {base}")
 
+    def ticket_for(token: str | None) -> str:
+        return str(http.post(f"{base}/v1/ws-ticket", headers=bearer(token)).json()["ticket"])
+
+    @contextlib.contextmanager
+    def open_socket(token: str | None) -> Iterator[ClientConnection]:
+        """A socket that has sent its auth frame; the caller reads the reply."""
+        with connect(ws_url, origin=origin, ssl=tls_context(), open_timeout=10) as websocket:
+            websocket.send(json.dumps({"type": "auth", "ticket": ticket_for(token)}))
+            yield websocket
+
+    # -- Transport ------------------------------------------------------------
     print("Transport")
     checks.attempt("TLS 1.3 handshake", lambda: tls_handshake(host, port))
     try:
@@ -136,10 +212,12 @@ def main(argv: list[str] | None = None) -> int:
             str(redirect.status_code),
         )
 
+    # -- Edge -----------------------------------------------------------------
     print("Edge")
     health = http.get(f"{base}/healthz")
-    checks.check("liveness probe", health.status_code == 200)
-    checks.check("readiness probe", http.get(f"{base}/readyz").status_code == 200)
+    checks.check("GET /healthz", health.json() == {"status": "ok"}, str(health.status_code))
+    ready = http.get(f"{base}/readyz")
+    checks.check("GET /readyz", ready.json() == {"status": "ready"}, str(ready.status_code))
     hsts = health.headers.get("strict-transport-security", "")
     checks.check("HSTS for a year", "max-age=31536000" in hsts, hsts)
     checks.check("nosniff", health.headers.get("x-content-type-options") == "nosniff")
@@ -147,99 +225,311 @@ def main(argv: list[str] | None = None) -> int:
     checks.check("no Server header", "server" not in health.headers)
     checks.check("request ID echoed", bool(health.headers.get("x-request-id")))
     for path in ("/docs", "/openapi.json"):
-        checks.check(f"{path} is not exposed", http.get(f"{base}{path}").status_code == 404)
+        checks.status(f"{path} is not exposed", http.get(f"{base}{path}"), 404)
+    unknown = http.get(f"{base}/v1/no-such-endpoint")
+    checks.check(
+        "unknown path is 404, still with security headers",
+        unknown.status_code == 404
+        and "max-age" in unknown.headers.get("strict-transport-security", ""),
+        str(unknown.status_code),
+    )
+    checks.status("wrong method is 405", http.get(f"{base}/v1/messages"), 405)
+    checks.status(
+        "a 300 KB body is refused",
+        http.post(
+            f"{base}/v1/devices/register",
+            content=b"x" * 300_000,
+            headers={"content-type": "application/json"},
+        ),
+        413,
+    )
 
-    print("Registration")
     with tempfile.TemporaryDirectory() as directory:
         suffix = secrets.token_hex(4)
         passphrase = secrets.token_urlsafe(24)
-        devices = {}
+        states: dict[str, tuple[StateFile, LocalState]] = {}
         for name in ("alice", "bob"):
             store = StateFile(Path(directory) / f"{name}.json", passphrase, kdf=SMOKE_KDF)
-            devices[name] = (store, store.create(f"smoke-{suffix}-{name}"))
-        (alice_store, alice), (bob_store, bob) = devices["alice"], devices["bob"]
+            states[name] = (store, store.create(f"smoke-{suffix}-{name}"))
+        (alice_store, alice), (bob_store, bob) = states["alice"], states["bob"]
+        carol = IdentityKeyPair.generate(f"smoke-{suffix}-carol")
+        ghost = IdentityKeyPair.generate(f"smoke-{suffix}-ghost")  # never registered
 
-        no_invite = http.post(
-            f"{base}/v1/devices/register", json=alice.identity.public_bundle().as_dict()
+        # -- Registration ------------------------------------------------------
+        print("Registration (POST /v1/devices/register)")
+        alice_bundle = alice.identity.public_bundle().as_dict()
+        checks.status("no invite token is 403", register_raw(http, base, json=alice_bundle), 403)
+        checks.status(
+            "wrong invite token is 403",
+            register_raw(http, base, json=alice_bundle, headers={INVITE_HEADER: "wrong"}),
+            403,
         )
-        checks.check("registration without an invite is refused", no_invite.status_code == 403)
+        checks.status(
+            "malformed JSON without an invite is 403, not a parser error",
+            register_raw(
+                http, base, content=b'{"device_id": ', headers={"content-type": "application/json"}
+            ),
+            403,
+        )
+        checks.status(
+            "malformed JSON with the invite is 422",
+            register_raw(
+                http,
+                base,
+                content=b'{"device_id": ',
+                headers={"content-type": "application/json", INVITE_HEADER: invite},
+            ),
+            422,
+        )
 
-        def register_both() -> str:
+        def register_cli_devices() -> str:
             with quiet():
-                cli.register(alice, alice_store, base, invite_token=invite, http=http)
-                cli.register(bob, bob_store, base, invite_token=invite, http=http)
+                retry_rate_limited(
+                    lambda: cli.register(alice, alice_store, base, invite_token=invite, http=http)
+                )
+                retry_rate_limited(
+                    lambda: cli.register(bob, bob_store, base, invite_token=invite, http=http)
+                )
             return f"{alice.identity.device_id}, {bob.identity.device_id}"
 
-        checks.attempt("two devices register with the invite", register_both)
+        checks.attempt("two devices register through the CLI", register_cli_devices)
         if not (alice.bearer_token and bob.bearer_token):
             print("cannot continue without registered devices")
             return 1
-        anonymous = http.get(f"{base}/v1/devices/{bob.identity.device_id}/bundle")
-        checks.check("key directory needs a device token", anonymous.status_code == 401)
+        carol_registered = register_raw(
+            http, base, json=carol.public_bundle().as_dict(), headers={INVITE_HEADER: invite}
+        )
+        checks.status("a third device registers", carol_registered, 201)
+        carol_token = str(carol_registered.json().get("bearer_token"))
+        checks.status(
+            "an existing device ID is 409",
+            register_raw(http, base, json=alice_bundle, headers={INVITE_HEADER: invite}),
+            409,
+        )
 
-        print("Messaging")
+        # -- Key directory -----------------------------------------------------
+        print("Key directory (GET /v1/devices/{id}/bundle)")
+        bob_url = f"{base}/v1/devices/{bob.identity.device_id}/bundle"
+        checks.status("without a device token is 401", http.get(bob_url), 401)
+        bundle = http.get(bob_url, headers=bearer(alice.bearer_token))
+        checks.check(
+            "a member reads another member's bundle",
+            bundle.status_code == 200 and bundle.json() == bob.identity.public_bundle().as_dict(),
+            str(bundle.status_code),
+        )
+        checks.status(
+            "an unknown device is 404",
+            http.get(
+                f"{base}/v1/devices/{ghost.device_id}/bundle", headers=bearer(alice.bearer_token)
+            ),
+            404,
+        )
+        revoked = http.post(
+            f"{base}/v1/devices/me/revoke", headers=bearer(carol_token), json={"reason": "retired"}
+        )
+        checks.check(
+            "POST /v1/devices/me/revoke",
+            revoked.status_code == 200 and revoked.json().get("revoked") is True,
+            str(revoked.status_code),
+        )
+        checks.status(
+            "a revoked device's bundle is 410",
+            http.get(
+                f"{base}/v1/devices/{carol.device_id}/bundle", headers=bearer(alice.bearer_token)
+            ),
+            410,
+        )
+        checks.status(
+            "a revoked device's token is 401",
+            http.get(f"{base}/v1/messages/inbox", headers=bearer(carol_token)),
+            401,
+        )
+
+        # -- Messaging ---------------------------------------------------------
+        print("Messaging (WSS /v1/ws, POST /v1/messages, GET inbox, POST ack)")
         checks.check(
             "WebSocket with a foreign Origin is refused",
-            *refused_before_upgrade(ws_url, origin="https://evil.example"),
+            *refused_before_upgrade(ws_url, origin=Origin("https://evil.example")),
         )
-        ticket = http.post(
-            f"{base}/v1/ws-ticket", headers={"Authorization": f"Bearer {bob.bearer_token}"}
-        ).json()["ticket"]
         checks.check(
             "WebSocket ticket in the URL is refused",
-            *refused_before_upgrade(f"{ws_url}?ticket={ticket}", origin=origin),
+            *refused_before_upgrade(
+                f"{ws_url}?ticket={ticket_for(bob.bearer_token)}", origin=origin
+            ),
         )
-        ticket = http.post(
-            f"{base}/v1/ws-ticket", headers={"Authorization": f"Bearer {bob.bearer_token}"}
-        ).json()["ticket"]
         text = f"smoke test {suffix}"
-        message_id = None
-        with connect(ws_url, origin=origin, ssl=tls_context(), open_timeout=10) as websocket:
-            websocket.send(json.dumps({"type": "auth", "ticket": ticket}))
-            ready = json.loads(websocket.recv(timeout=10))
-            checks.check("WSS first-frame authentication", ready.get("type") == "ready")
+        hint: dict[str, Any] = {}
+        with open_socket(bob.bearer_token) as websocket:
+            checks.check(
+                "POST /v1/ws-ticket, then first-frame auth",
+                json.loads(websocket.recv(timeout=10)).get("type") == "ready",
+            )
+            websocket.send(json.dumps({"type": "ping"}))
+            checks.check("ping, pong", json.loads(websocket.recv(timeout=10)) == {"type": "pong"})
             with quiet():
                 cli.send_message(alice, alice_store, bob.identity.device_id, text, http=http)
             hint = json.loads(websocket.recv(timeout=10))
-            checks.check("WSS message_available hint", hint.get("type") == "message_available")
-            message_id = hint.get("message_id")
+            checks.check("message_available hint", hint.get("type") == "message_available")
+        message_id = hint.get("message_id")
 
-        forged = SessionState.initiate(bob.identity, alice.identity.public_bundle()).encrypt(b"x")
-        spoof = http.post(
-            f"{base}/v1/messages",
-            headers={"Authorization": f"Bearer {alice.bearer_token}"},
-            json=forged.as_dict(),
-        )
-        checks.check("cannot send as another device", spoof.status_code == 403)
-        stolen = http.post(
-            f"{base}/v1/messages/{message_id}/ack",
-            headers={"Authorization": f"Bearer {alice.bearer_token}"},
-        )
-        checks.check("cannot acknowledge someone else's message (BOLA)", stolen.status_code == 403)
+        def envelope(sender: IdentityKeyPair, recipient: IdentityKeyPair) -> dict[str, Any]:
+            session = SessionState.initiate(sender, recipient.public_bundle())
+            return session.encrypt(b"raw envelope").as_dict()
 
+        send = f"{base}/v1/messages"
+        alice_auth = bearer(alice.bearer_token)
+        alice_id = alice.identity.device_id
+        to_self = {**envelope(alice.identity, bob.identity), "recipient_device_id": alice_id}
+        checks.status(
+            "sending to yourself is 422", http.post(send, headers=alice_auth, json=to_self), 422
+        )
+        checks.status(
+            "sending to an unknown device is 404",
+            http.post(send, headers=alice_auth, json=envelope(alice.identity, ghost)),
+            404,
+        )
+        checks.status(
+            "sending to a revoked device is 410",
+            http.post(send, headers=alice_auth, json=envelope(alice.identity, carol)),
+            410,
+        )
+        checks.status(
+            "sending as another device is 403",
+            http.post(send, headers=alice_auth, json=envelope(bob.identity, alice.identity)),
+            403,
+        )
+        oversized = envelope(alice.identity, bob.identity)
+        oversized["ciphertext_b64"] = base64.b64encode(os.urandom(OVERSIZED_CIPHERTEXT)).decode()
+        checks.status(
+            "ciphertext over 128 KiB is 413",
+            http.post(send, headers=alice_auth, json=oversized),
+            413,
+        )
+        raw = envelope(alice.identity, bob.identity)
+        first = http.post(send, headers=alice_auth, json=raw)
+        checks.status("POST /v1/messages", first, 202)
+        again = http.post(send, headers=alice_auth, json=raw)
+        checks.check(
+            "an identical resend is idempotent",
+            again.status_code == 202 and again.json() == {**first.json(), "duplicate": True},
+            str(again.status_code),
+        )
+        altered = {**raw, "ciphertext_b64": base64.b64encode(os.urandom(32)).decode()}
+        checks.status(
+            "same message ID, different content is 409",
+            http.post(send, headers=alice_auth, json=altered),
+            409,
+        )
+        raw_id = first.json().get("message_id")
+
+        bob_auth = bearer(bob.bearer_token)
+        inbox_url = f"{base}/v1/messages/inbox"
+        page_one = http.get(inbox_url, headers=bob_auth, params={"limit": 1}).json()
+        page_two = http.get(
+            inbox_url, headers=bob_auth, params={"limit": 1, "cursor": page_one["next_cursor"]}
+        ).json()
+        paged = [m["message_id"] for m in page_one["messages"] + page_two["messages"]]
+        checks.check(
+            "GET inbox pages with a cursor", paged == sorted([message_id, raw_id]), str(paged)
+        )
+        checks.status(
+            "inbox limit out of range is 422",
+            http.get(inbox_url, headers=bob_auth, params={"limit": 0}),
+            422,
+        )
+        ack = f"{base}/v1/messages/{{}}/ack"
+        checks.status(
+            "acknowledging someone else's message is 403 (BOLA)",
+            http.post(ack.format(message_id), headers=alice_auth),
+            403,
+        )
+        checks.status(
+            "acknowledging an unknown message is 404",
+            http.post(ack.format(2_000_000_000), headers=bob_auth),
+            404,
+        )
+        checks.status(
+            "an invalid acknowledgement body is 422",
+            http.post(ack.format(raw_id), headers=bob_auth, json={"disposition": "bogus"}),
+            422,
+        )
+        checks.status(
+            "POST ack as rejected, with a reason",
+            http.post(
+                ack.format(raw_id),
+                headers=bob_auth,
+                json={"disposition": "rejected", "reason": "authentication_failed"},
+            ),
+            200,
+        )
         with quiet():
             report = cli.sync_messages(bob, bob_store, http=http)
         checks.check(
-            "end-to-end encrypted message delivered",
+            "end-to-end encrypted message delivered (CLI sync)",
             (alice.identity.device_id, text) in report.delivered,
         )
-        inbox = http.get(
-            f"{base}/v1/messages/inbox", headers={"Authorization": f"Bearer {bob.bearer_token}"}
+        checks.status(
+            "a repeated acknowledgement is idempotent",
+            http.post(ack.format(message_id), headers=bob_auth),
+            200,
         )
-        checks.check("inbox empty after acknowledgement", inbox.json().get("messages") == [])
+        checks.check(
+            "inbox empty after acknowledgements",
+            http.get(inbox_url, headers=bob_auth).json().get("messages") == [],
+        )
 
-        print("Clean-up")
+        # -- WebSocket rules ---------------------------------------------------
+        print("WebSocket rules")
+        with connect(ws_url, origin=origin, ssl=tls_context(), open_timeout=10) as websocket:
+            websocket.send(json.dumps({"type": "hello"}))
+            checks.check("a malformed first frame is closed", *closed_by_policy(websocket))
+        with connect(ws_url, origin=origin, ssl=tls_context(), open_timeout=10) as websocket:
+            checks.check(
+                "a silent socket is closed after the auth timeout", *closed_by_policy(websocket)
+            )
+        used = ticket_for(bob.bearer_token)
+        with connect(ws_url, origin=origin, ssl=tls_context(), open_timeout=10) as websocket:
+            websocket.send(json.dumps({"type": "auth", "ticket": used}))
+            websocket.recv(timeout=10)
+        with connect(ws_url, origin=origin, ssl=tls_context(), open_timeout=10) as websocket:
+            websocket.send(json.dumps({"type": "auth", "ticket": used}))
+            checks.check("a used ticket is refused", *closed_by_policy(websocket))
+        time.sleep(0.5)  # let the relay finish unregistering the sockets closed above
+        with contextlib.ExitStack() as stack:
+            for _ in range(5):
+                held = stack.enter_context(open_socket(bob.bearer_token))
+                held.recv(timeout=10)
+            extra = stack.enter_context(open_socket(bob.bearer_token))
+            checks.check("a sixth socket for one device is refused", *closed_by_policy(extra))
+        with open_socket(bob.bearer_token) as websocket:
+            websocket.recv(timeout=10)
+            websocket.send(json.dumps({"type": "subscribe"}))
+            checks.check("an unsupported action is closed", *closed_by_policy(websocket))
+
+        # -- Clean-up ----------------------------------------------------------
+        print("Revocation and clean-up")
         bob_token = bob.bearer_token
+        with open_socket(bob_token) as websocket:
+            websocket.recv(timeout=10)
+            with quiet():
+                cli.revoke_device(bob, bob_store, reason="retired", confirmed=True, http=http)
+            checks.check("revocation closes the device's open socket", *closed_by_policy(websocket))
         with quiet():
             cli.revoke_device(alice, alice_store, reason="retired", confirmed=True, http=http)
-            cli.revoke_device(bob, bob_store, reason="retired", confirmed=True, http=http)
-        time.sleep(0.2)
-        after = http.get(
-            f"{base}/v1/messages/inbox", headers={"Authorization": f"Bearer {bob_token}"}
+        checks.status(
+            "a revoked device's token stops working",
+            http.get(inbox_url, headers=bearer(bob_token)),
+            401,
         )
-        checks.check("revoked device token stops working", after.status_code == 401)
 
-    print(f"{'all checks passed' if not checks.failures else f'{checks.failures} check(s) failed'}")
+    elapsed = time.monotonic() - started
+    total = checks.passed + checks.failures
+    summary = (
+        f"all {total} checks passed"
+        if not checks.failures
+        else f"{checks.failures} of {total} checks failed"
+    )
+    print(f"{summary} in {elapsed:.0f} s")
     return 1 if checks.failures else 0
 
 
