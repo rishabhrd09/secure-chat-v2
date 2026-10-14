@@ -6,11 +6,12 @@ Phase 0 built its schema with `create_all()` and refused older databases at star
 
 ## Decision
 
-- **Alembic** owns the schema. Revision `0001` is the v2 baseline. A database built by v2.0.0a0's `create_all()` is recognised and stamped at the baseline, keeping its rows. A v1 schema is refused with recovery guidance.
+- **Alembic** owns the schema. Revision `0001` is the v2 baseline. A database built by `create_all()` (v1 or v2.0.0a0) is refused with recovery guidance. Stamping it would hide drift: on PostgreSQL its constraints are named `devices_pkey` and the like, not the `pk_devices` that later migrations will refer to. No such database was ever deployed.
 - A test builds the schema with the migrations and diffs it against the SQLAlchemy models (`compare_metadata`) on SQLite and on PostgreSQL. A model change without a migration fails CI.
 - Production runs `secure-chat-admin migrate` as a **one-shot Compose service** before the relay starts. The relay checks that the database is at its revision and refuses to start otherwise. It never migrates in production. Development still migrates on startup for convenience.
 - **Two roles:** `secure_chat_owner` owns the schema and is used only by `migrate`. `secure_chat_app` is the relay's role. Default privileges give it `SELECT, INSERT, UPDATE, DELETE` on tables the owner creates, and nothing else. It cannot create, alter, drop or truncate, and it has a 5-second statement timeout and a 40-connection cap. The rehearsal checks all of this.
-- Every deploy backs up the database before migrating, because an older relay refuses a newer schema. Rolling back means restoring that backup.
+- Every deploy backs up the database before migrating, because an older relay refuses a newer schema. Rolling back across a migration means restoring that backup with `secure-chat-restore --no-start`, then deploying the previous image.
+- A restore replays the dump as the schema owner, not as the superuser, so a crafted dump can touch only this database's tables. Backups are write-once: the instance role may write to `backups/` only with `If-None-Match: *` and cannot delete.
 - The full test suite runs on PostgreSQL 17 in CI as well as SQLite, and found no dialect differences.
 
 ## Consequences

@@ -88,11 +88,11 @@ The lesson: E2EE hides *content*, not *metadata*. Purging ciphertext on delivery
 **B4. Follow one request through both logs.**
 
 ```bash
-curl -s -D - -o /dev/null $R/healthz | grep -i x-request-id
+curl -s -D - -o /dev/null $R/v1/messages/inbox | grep -i x-request-id
 dc logs --no-color caddy relay | grep <the id>
 ```
 
-Caddy creates the ID and the relay logs it, so one search finds the request in both logs. That is the starting point for any investigation. Try `dc logs relay | grep '"audit"'` to see the security events Phase 3 will alert on.
+Caddy creates the ID and the relay logs it, so one search finds the request in both logs. (Successful health probes are not logged by the relay, which is why this uses a request that fails authentication.) That is the starting point for any investigation. Try `dc logs relay | grep '"audit"'` to see the security events Phase 3 will alert on.
 
 ## Part C: attack it
 
@@ -100,7 +100,7 @@ Run each attack, note the response, then find the line that refuses it.
 
 | # | Attack | Command | Expect | Enforced in |
 |---|---|---|---|---|
-| C1 | Register without an invite | `curl -s -w ' %{http_code}\n' -H 'content-type: application/json' -d '{}' $R/v1/devices/register` | `403`, before the body is even validated | `api/app.py` `registration_gate` |
+| C1 | Register without an invite | `curl -s -w ' %{http_code}\n' -H 'content-type: application/json' -d 'not even json' $R/v1/devices/register` | `403`, before the body is even read | `api/app.py` `check_registration_allowed` |
 | C2 | Enumerate the key directory | `curl -s -w ' %{http_code}\n' $R/v1/devices/alice-lab/bundle` | `401` | `api/app.py` `get_bundle` |
 | C3 | Oversized body | `head -c 300000 /dev/zero \| curl -s -o /dev/null -w '%{http_code}\n' --data-binary @- $R/v1/devices/register` | `413` from Caddy; the relay never sees it | `deploy/Caddyfile` `request_body` |
 | C4 | Downgrade to TLS 1.2 | `curl -s --tls-max 1.2 $R/healthz; echo $?` | exit code `35`: handshake refused | `deploy/Caddyfile` `protocols tls1.3` |
@@ -131,7 +131,7 @@ A control you have never seen fail is a control you cannot explain. Undo each ch
 | D1 | Delete the `request>headers>X-Invite-Token delete` line from `deploy/Caddyfile` | `./deploy/rehearse.sh` | The leak gate: `LEAK: invite_token appears in the logs`. This exact bug was found this way. |
 | D2 | Set `SECURE_CHAT_FORWARDED_ALLOW_IPS: "*"` in `deploy/compose.yaml` | `dc up -d --wait relay` | The relay refuses to start: any client could then fake its IP and dodge the rate limits |
 | D3 | Add a column to a model in `api/models.py` without a migration | `.venv/bin/python -m pytest tests/test_migrations.py` | The schema-drift test diffs the migrations against the models |
-| D4 | Remove `Depends(registration_gate)` from the register route | `.venv/bin/python -m pytest tests/test_hardening.py tests/test_client_transport.py` | The invite and registration rate-limit tests fail |
+| D4 | Remove the `check_registration_allowed(request)` call from the register route | `.venv/bin/python -m pytest tests/test_hardening.py tests/test_client_transport.py` | The invite and registration rate-limit tests fail |
 | D5 | Remove `internal: true` from the `db` network in `deploy/compose.yaml` | `./deploy/rehearse.sh down && ./deploy/rehearse.sh` | The isolation gate: the relay can now reach the internet |
 
 ## Part E: say it in an interview

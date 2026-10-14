@@ -42,6 +42,10 @@ def test_a_hardened_production_configuration_is_accepted():
         ({"invite_token": None}, "invite-only"),
         ({"invite_token": "short"}, "shorter than 32"),
         ({"forwarded_allow_ips": "10.0.0.1, *"}, "spoof"),
+        ({"forwarded_allow_ips": None}, "share the proxy's address"),
+        ({"forwarded_allow_ips": "0.0.0.0/0"}, "trusts every address"),
+        ({"forwarded_allow_ips": "::/0"}, "trusts every address"),
+        ({"forwarded_allow_ips": "caddy"}, "not an address"),
     ],
 )
 def test_unsafe_production_settings_are_refused(overrides, problem):
@@ -76,6 +80,7 @@ def test_secrets_can_come_from_files_and_never_appear_in_repr(tmp_path):
             "SECURE_CHAT_DATABASE_PASSWORD_FILE": str(password_file),
             "SECURE_CHAT_INVITE_TOKEN_FILE": str(token_file),
             "SECURE_CHAT_ALLOWED_ORIGINS": "https://chat.example.org",
+            "SECURE_CHAT_FORWARDED_ALLOW_IPS": "172.30.0.0/24",
         }
     )
     assert settings.invite_token == GOOD_TOKEN

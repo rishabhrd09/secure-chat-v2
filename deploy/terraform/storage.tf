@@ -194,6 +194,10 @@ resource "aws_s3_object" "stack" {
   key         = "config/${each.value}"
   source      = "${local.stack_root}/${each.value}"
   source_hash = filemd5("${local.stack_root}/${each.value}")
+  # Explicit, so objects from the very first apply cannot race the bucket's default.
+  server_side_encryption = "aws:kms"
+  kms_key_id             = aws_kms_key.relay.arn
+  bucket_key_enabled     = true
 }
 
 resource "aws_s3_object" "release" {
@@ -208,5 +212,8 @@ resource "aws_s3_object" "release" {
     kms_key_alias    = aws_kms_alias.relay.name
     caddyfile_sha256 = filesha256("${local.stack_root}/Caddyfile")
   })
-  content_type = "text/plain"
+  content_type           = "text/plain"
+  server_side_encryption = "aws:kms"
+  kms_key_id             = aws_kms_key.relay.arn
+  bucket_key_enabled     = true
 }

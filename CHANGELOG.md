@@ -6,11 +6,21 @@
 - **The relay could not serve from a container:** `secure-chat-api` was hard-wired to 127.0.0.1:8000. Host and port are now settings, and uvicorn trusts `X-Forwarded-For` only from configured proxies, so rate limits key on the real client IP.
 - **Caddy logged the invite token** (custom headers are not redacted by default). Found by the rehearsal's leak gate; the access log now drops the header.
 - Rate-limit windows were never forgotten; a client could hold unlimited WebSockets; a recipient that stopped reading could stall senders.
+- Found by an independent review of this phase and fixed, each with a regression test or check:
+  - Malformed JSON reached FastAPI's parser before the invite gate, unaudited and without the rate limit. The register route now reads its body after the gate.
+  - A hint to a socket that had just disconnected turned a successful send into a 500.
+  - Production accepted an unset or match-all trusted-proxy list, which would put every client behind one rate-limit bucket.
+  - Database errors could copy bound values into exception messages (`hide_parameters`).
+  - The compromised-host case: backups are now write-once (`If-None-Match` is required by the instance role), and a restore runs as the schema owner instead of the superuser.
+  - The smoke test's WebSocket refusal checks passed even with the Origin check removed. They now require a 403 to the upgrade itself.
+  - The Postgres health check could pass during first-time initialisation; it now checks over TCP.
+  - A Docker restart (a security update) would have stopped and redeployed the stack. The unit no longer depends on `docker.service` that way, and a reboot starts the last deployed release instead of pulling in undeployed changes.
+  - `gw_priority` needs Docker 28, but Amazon Linux 2023 ships Docker 25; it is gone.
 
 ### Added
 - **Production mode** (`SECURE_CHAT_ENV=production`) refuses to start with SQLite, non-HTTPS or loopback origins, no invite token, or `*` as a trusted proxy.
-- **Invite-only registration** (`SECURE_CHAT_INVITE_TOKEN`, `X-Invite-Token`), checked before body validation, with its own rate limit and an audit event for every refusal. (ADR-013)
-- **Alembic migrations** with a v2 baseline; `secure-chat-admin migrate`; v2.0.0a0 databases are adopted. Production migrates as a separate step under an owner role, and the relay uses a role without DDL. (ADR-014)
+- **Invite-only registration** (`SECURE_CHAT_INVITE_TOKEN`, `X-Invite-Token`), checked before the body is read, with its own rate limit and an audit event for every refusal. (ADR-013)
+- **Alembic migrations** with a v2 baseline and `secure-chat-admin migrate`. A database created before migrations existed is refused rather than stamped, because its constraint names differ. Production migrates as a separate step under an owner role, and the relay uses a role without DDL. (ADR-014)
 - `/readyz`, JSON logs with request IDs, audit events mirrored to the log, no-store and nosniff headers, a request-body limit, and an hourly in-process retention purge.
 - Secrets can be read from files (`*_FILE`); `repr(Settings)` hides them.
 - The deployment: a hardened Alpine image built from hash-pinned wheels; a Compose stack (Caddy with TLS 1.3 and hybrid post-quantum key exchange, the relay, PostgreSQL 17) with internal networks and read-only containers; host scripts for deploy, secrets, backup, restore and operator commands; systemd units; Terraform for AWS. (ADR-012)

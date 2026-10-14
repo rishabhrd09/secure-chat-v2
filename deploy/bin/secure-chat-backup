@@ -40,7 +40,15 @@ main() {
   compose exec -T --user postgres postgres pg_restore --list <"$tmp" >/dev/null
 
   case "$BACKUP_URI" in
-    s3://*) aws s3 cp "$tmp" "$BACKUP_URI/$name" --only-show-errors ;;
+    s3://*)
+      # Write-once: If-None-Match makes S3 refuse to replace an existing backup, and
+      # the instance role may only write with that condition (deploy/terraform/iam.tf).
+      local bucket=${BACKUP_URI#s3://}
+      local prefix=${bucket#*/}
+      bucket=${bucket%%/*}
+      aws s3api put-object --bucket "$bucket" --key "$prefix/$name" --body "$tmp" \
+        --if-none-match '*' >/dev/null
+      ;;
     file://*)
       mkdir -p "${BACKUP_URI#file://}"
       cp "$tmp" "${BACKUP_URI#file://}/$name"

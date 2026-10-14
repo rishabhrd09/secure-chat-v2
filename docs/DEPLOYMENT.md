@@ -189,7 +189,16 @@ eval "$(terraform output -raw deploy_command)"
 
 The host syncs the stack files from S3, pulls the image by digest, backs up the database, runs migrations as the schema owner, and recreates only the containers that changed. Changes to `compose.yaml`, the Caddyfile or the scripts ship the same way.
 
-To roll back, set the previous digest and deploy again. If the release you are leaving changed the schema, the older relay refuses to start on it (it checks the schema revision at startup). In that case, restore the backup this deploy took just before migrating: `sudo secure-chat-restore` with that backup's name.
+To roll back a release that did not change the schema, set the previous digest, run `terraform apply`, and deploy.
+
+A release that changed the schema needs one more step, because the older relay refuses a newer schema. Every deploy prints the name of the backup it took just before migrating (`backup written: …`). Then:
+
+1. Set the previous digest and run `terraform apply`.
+2. On the host, restore that pre-upgrade backup and leave the services stopped:
+   ```bash
+   sudo secure-chat-restore --no-start secure_chat-<timestamp of the upgrade>.dump
+   ```
+3. Run the deploy command. It starts the previous release on the restored schema.
 
 To read a Run Command's output:
 
@@ -220,7 +229,7 @@ The token stops working immediately, queued ciphertext for that device is purged
 
 ### Backups and restore
 
-A systemd timer dumps the database every night at about 03:00 IST, checks that the dump is readable, and uploads it to `s3://<bucket>/backups/`. Backups are kept for 30 days (`backup_retention_days`). The instance can write backups but cannot delete them. To list them:
+A systemd timer dumps the database every night at about 03:00 IST, checks that the dump is readable, and uploads it to `s3://<bucket>/backups/`. Backups are kept for 30 days (`backup_retention_days`). They are write-once for the instance: it may only create new backup objects (S3 refuses a write that would replace one) and cannot delete them. To list them:
 
 ```bash
 aws s3 ls "s3://$(terraform output -raw bucket)/backups/"
@@ -234,7 +243,7 @@ sudo secure-chat-restore                                         # restore the n
 sudo secure-chat-restore secure_chat-20261014T213000Z.dump       # or a specific one
 ```
 
-A restore stops Caddy and the relay, replaces the data in one transaction, runs migrations and starts everything again. Devices registered after the backup must register again. Once a month, run `./deploy/rehearse.sh`, which includes a restore drill, or restore a real backup on a scratch stack.
+A restore stops Caddy and the relay, replays the dump in one transaction as the schema owner (never the superuser), runs migrations and starts everything again. Devices registered after the backup must register again. After a suspected compromise, always name a backup from before it: the host cannot alter old backups, but it could have added new ones. Once a month, run `./deploy/rehearse.sh`, which includes a restore drill, or restore a real backup on a scratch stack.
 
 ### Logs
 
@@ -254,14 +263,18 @@ The relay writes one JSON object per line: access lines with route, status, dura
 
 ### Rotating the database passwords
 
-The passwords are fixed when the database volume is first created. The simplest rotation is a rebuild: back up, replace the instance with `terraform apply -replace='aws_instance.relay[0]'` after deleting the three database parameters in SSM, then restore. To rotate in place instead, run `\password secure_chat_app` in `psql` on the host, store the same value in SSM, and deploy.
+The passwords are fixed when the database volume is first created. The simplest rotation is a rebuild: back up, replace the instance with `terraform apply -replace='aws_instance.relay[0]'` after deleting the three database parameters in SSM, then restore. To rotate the relay's password in place instead, open `psql` in the database container, run `\password secure_chat_app`, store the same value in SSM, and deploy:
+
+```bash
+cd /opt/secure-chat/stack && sudo docker compose --env-file release.env exec --user postgres postgres psql --dbname=secure_chat
+```
 
 ### If you suspect the host is compromised
 
-1. **Contain.** Stop the public service with `sudo docker compose --env-file release.env stop caddy`, or remove the security group's ingress rules in the console.
+1. **Contain.** Stop the public service with `cd /opt/secure-chat/stack && sudo docker compose --env-file release.env stop caddy`, or remove the security group's ingress rules in the console.
 2. **Preserve evidence.** Snapshot the volume (`aws ec2 create-snapshot`), and copy the logs and `/var/log` off the host.
 3. **Rotate.** Rotate the invite token. Delete the database parameters so new ones are generated. Revoke devices that may be affected. Device tokens are stored only as hashes, so a database copy does not reveal them.
-4. **Rebuild.** Replace the instance from known-good code and image digests, then restore a backup taken before the compromise.
+4. **Rebuild.** Replace the instance from known-good code and image digests, then restore a backup taken before the compromise, by name: `sudo secure-chat-restore secure_chat-<timestamp>.dump`.
 5. **Tell users** what was exposed. Message content was never on the server; routing metadata and queued ciphertext were.
 
 ## Tearing down

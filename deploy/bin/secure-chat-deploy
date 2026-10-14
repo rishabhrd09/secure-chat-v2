@@ -4,7 +4,9 @@
 # the database if one is running, migrate, start the relay, wait for DNS, then
 # start Caddy.
 #
-#   secure-chat-deploy                 full deploy (boot, and after `terraform apply`)
+#   secure-chat-deploy                 full deploy (after `terraform apply`)
+#   secure-chat-deploy --boot          at boot: the full deploy the first time, then
+#                                      only start what was last deployed
 #   secure-chat-deploy --install-only  sync files and install units, start nothing
 #
 # Runs as root: from secure-chat.service at boot, or through SSM Run Command.
@@ -14,6 +16,8 @@ APP_DIR=/opt/secure-chat
 STACK_DIR=$APP_DIR/stack
 # Written once by user-data: CONFIG_URI (s3://bucket/config) and AWS_REGION.
 BOOTSTRAP_ENV=/etc/secure-chat/bootstrap.env
+# Present once a full deploy has succeeded on this host.
+DEPLOYED_MARKER=$APP_DIR/deployed
 
 compose() {
   docker compose --project-directory "$STACK_DIR" --env-file "$STACK_DIR/release.env" "$@"
@@ -64,6 +68,17 @@ wait_for_dns() {
   echo "warning: $SECURE_CHAT_DOMAIN still does not resolve here; starting Caddy anyway" >&2
 }
 
+load_release() {
+  set -a
+  # shellcheck source=/dev/null
+  . "$STACK_DIR/release.env"
+  set +a
+  # The relay reads its secrets at start: a changed hash makes `up` recreate it.
+  SECRETS_SHA256=$(cat "$SECRETS_DIR/invite_token" "$SECRETS_DIR/db_app_password" |
+    sha256sum | cut -d ' ' -f 1)
+  export SECRETS_SHA256
+}
+
 registry_login() {
   if [[ "$RELAY_IMAGE" == *.dkr.ecr.*.amazonaws.com/* ]]; then
     aws ecr get-login-password --region "$AWS_REGION" |
@@ -74,6 +89,12 @@ registry_login() {
 main() {
   # shellcheck source=/dev/null
   . "$BOOTSTRAP_ENV"
+  if [ "${1:-}" = "--boot" ] && [ -f "$DEPLOYED_MARKER" ]; then
+    load_release
+    compose up --detach --wait
+    echo "started the deployed release ($RELAY_IMAGE)"
+    return 0
+  fi
   sync_stack
   if [ "${1:-}" = "--install-only" ]; then
     return 0
@@ -83,9 +104,7 @@ main() {
   . "$STACK_DIR/release.env"
   set +a
   secure-chat-secrets
-  SECRETS_SHA256=$(cat "$SECRETS_DIR/invite_token" "$SECRETS_DIR/db_app_password" |
-    sha256sum | cut -d ' ' -f 1)
-  export SECRETS_SHA256
+  load_release
   registry_login
   compose pull --quiet
   # A release may migrate the schema, and an older relay refuses a newer schema, so
@@ -97,6 +116,7 @@ main() {
   wait_for_dns
   compose up --detach --wait caddy
   docker image prune --force >/dev/null
+  touch "$DEPLOYED_MARKER"
   echo "deployed $RELAY_IMAGE for https://$SECURE_CHAT_DOMAIN"
 }
 

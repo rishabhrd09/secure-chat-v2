@@ -119,7 +119,7 @@ secure-chat-admin purge                                    # expire undelivered 
 secure-chat-admin revoke-device bob-laptop --reason lost   # cut off a device its owner no longer holds
 ```
 
-The relay also runs the purge itself every hour. In development it migrates on startup. In production `migrate` runs as a separate step under a role that owns the schema, while the relay only checks the revision. A v2.0.0a0 database is adopted as-is; a v1 database is refused.
+The relay also runs the purge itself every hour. In development it migrates on startup. In production `migrate` runs as a separate step under a role that owns the schema, while the relay only checks the revision. A database created before migrations existed (v1 or v2.0.0a0) is refused; back it up and recreate it.
 
 ## Deploying
 
@@ -201,7 +201,7 @@ The client validates Bob's SAN, both sides require certificates from the private
 
 **Production hardening (Phase 1)**
 - unsafe production settings refused at startup; secrets read from files and kept out of `repr`;
-- invite-only registration, checked before body validation, rate-limited and audited;
+- invite-only registration, checked before the body is read, rate-limited and audited;
 - a members-only key directory;
 - request IDs, JSON access and audit logs without secrets; body limits for declared and chunked bodies;
 - bounded in-memory state (rate-limit windows, sockets per device, slow readers);

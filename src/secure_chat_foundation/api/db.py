@@ -21,13 +21,6 @@ from sqlalchemy.orm import Session, sessionmaker
 from .models import Base
 
 MIGRATIONS_LOCATION = "secure_chat_foundation.api:migrations"
-# The first migration creates the schema that v2.0.0a0 built with create_all().
-BASELINE_REVISION = "0001"
-# Columns that v1 lacked; an unversioned database without them predates v2.
-V2_REQUIRED_COLUMNS: dict[str, frozenset[str]] = {
-    "encrypted_messages": frozenset({"envelope_sha256", "disposition", "purged_at"}),
-    "devices": frozenset({"revoked_at", "revoked_reason"}),
-}
 
 
 class SchemaOutdated(RuntimeError):
@@ -35,10 +28,15 @@ class SchemaOutdated(RuntimeError):
 
 
 def create_database_engine(database_url: str) -> Engine:
+    # hide_parameters: a database error must not copy bound values (token digests,
+    # ciphertext) into an exception message, and from there into the logs.
     if database_url.startswith("sqlite"):
-        return create_engine(database_url, connect_args={"check_same_thread": False})
+        return create_engine(
+            database_url, connect_args={"check_same_thread": False}, hide_parameters=True
+        )
     return create_engine(
         database_url,
+        hide_parameters=True,
         # Survive a database restart without handing the app a dead connection.
         pool_pre_ping=True,
         pool_size=5,
@@ -74,7 +72,14 @@ def migrate(engine: Engine) -> tuple[str | None, str]:
     with engine.begin() as connection:
         before = current_revision(connection)
         if before is None and _has_relay_tables(connection):
-            _adopt_unversioned_schema(connection)
+            # Built by create_all() (v1 or v2.0.0a0) before migrations existed. Its
+            # constraint names differ from the ones migrations expect, so stamping it
+            # would hide drift that breaks a later migration.
+            raise SchemaOutdated(
+                "the database has relay tables but no migration history: it was created "
+                "before v2.0.0a1 introduced migrations. Back up what you need, then recreate "
+                "it (delete the SQLite file in development) and run `secure-chat-admin migrate`."
+            )
         command.upgrade(alembic_config(connection), "head")
         return before, current_revision(connection) or ""
 
@@ -98,28 +103,6 @@ def initialise_database(engine: Engine, *, auto_migrate: bool = True) -> None:
 
 def _has_relay_tables(connection: Connection) -> bool:
     return bool(set(inspect(connection).get_table_names()) & set(Base.metadata.tables))
-
-
-def _adopt_unversioned_schema(connection: Connection) -> None:
-    """Stamp a v2.0.0a0 database (made by create_all) at the baseline; refuse v1 schemas."""
-    inspector = inspect(connection)
-    tables = set(inspector.get_table_names())
-    problems: list[str] = sorted(
-        f"table {name!r} is missing" for name in set(Base.metadata.tables) - tables
-    )
-    for table, required in V2_REQUIRED_COLUMNS.items():
-        if table not in tables:
-            continue
-        present = {column["name"] for column in inspector.get_columns(table)}
-        missing = sorted(required - present)
-        if missing:
-            problems.append(f"table {table!r} lacks {', '.join(missing)}")
-    if problems:
-        raise SchemaOutdated(
-            f"database schema predates v2 ({'; '.join(problems)}). It cannot be migrated: "
-            "back up the database, then recreate it (delete the SQLite file in development)."
-        )
-    command.stamp(alembic_config(connection), BASELINE_REVISION)
 
 
 def session_dependency(factory: sessionmaker[Session]) -> Generator[Session, None, None]:

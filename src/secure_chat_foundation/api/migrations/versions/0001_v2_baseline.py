@@ -1,8 +1,7 @@
 """v2 baseline: devices, encrypted messages with purge columns, audit events.
 
-This is the schema that v2.0.0a0 created with ``create_all()``.
-``secure-chat-admin migrate`` stamps such a database at this revision
-instead of creating the tables again.
+The tables v2.0.0a0 created with ``create_all()``, with constraint names from
+the naming convention in ``models.py``.
 
 Revision ID: 0001
 Revises:

@@ -30,7 +30,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 import httpx
-from websockets.exceptions import ConnectionClosed, InvalidStatus
+from websockets.exceptions import InvalidStatus
 from websockets.sync.client import connect
 
 from secure_chat_foundation.client import cli
@@ -81,15 +81,17 @@ def quiet() -> Iterator[None]:
         yield
 
 
-def websocket_refused(url: str, *, origin: str, first_frame: dict[str, str] | None) -> bool:
+def refused_before_upgrade(url: str, *, origin: str) -> tuple[bool, str]:
+    """Pass only on an HTTP 403 to the upgrade itself.
+
+    Any close after the upgrade proves nothing: the relay closes every socket
+    that does not authenticate within its timeout.
+    """
     try:
-        with connect(url, origin=origin, ssl=tls_context(), open_timeout=10) as websocket:
-            if first_frame is not None:
-                websocket.send(json.dumps(first_frame))
-            websocket.recv(timeout=10)
-    except (ConnectionClosed, InvalidStatus):
-        return True
-    return False
+        with connect(url, origin=origin, ssl=tls_context(), open_timeout=10):
+            return False, "upgrade accepted"
+    except InvalidStatus as exc:
+        return exc.response.status_code == 403, f"HTTP {exc.response.status_code}"
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -178,14 +180,14 @@ def main(argv: list[str] | None = None) -> int:
         print("Messaging")
         checks.check(
             "WebSocket with a foreign Origin is refused",
-            websocket_refused(ws_url, origin="https://evil.example", first_frame=None),
+            *refused_before_upgrade(ws_url, origin="https://evil.example"),
         )
         ticket = http.post(
             f"{base}/v1/ws-ticket", headers={"Authorization": f"Bearer {bob.bearer_token}"}
         ).json()["ticket"]
         checks.check(
             "WebSocket ticket in the URL is refused",
-            websocket_refused(f"{ws_url}?ticket={ticket}", origin=origin, first_frame=None),
+            *refused_before_upgrade(f"{ws_url}?ticket={ticket}", origin=origin),
         )
         ticket = http.post(
             f"{base}/v1/ws-ticket", headers={"Authorization": f"Bearer {bob.bearer_token}"}

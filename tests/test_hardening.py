@@ -2,20 +2,24 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import time
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import select
-from sqlalchemy.exc import OperationalError
+from sqlalchemy import select, text
+from sqlalchemy.exc import IntegrityError, OperationalError
+from starlette.websockets import WebSocketDisconnect
 
 from secure_chat_foundation.api import app as app_module
 from secure_chat_foundation.api import rate_limit
 from secure_chat_foundation.api.app import INVITE_TOKEN_HEADER, create_app, uvicorn_options
+from secure_chat_foundation.api.db import create_database_engine, migrate
 from secure_chat_foundation.api.logs import JsonFormatter
 from secure_chat_foundation.api.models import AuditEvent, EncryptedMessage, utc_now
+from secure_chat_foundation.api.websockets import ConnectionManager
 from secure_chat_foundation.config import Settings
 from secure_chat_foundation.crypto.identity import IdentityKeyPair
 from secure_chat_foundation.crypto.session import SessionState
@@ -64,6 +68,44 @@ def test_without_an_invite_the_body_is_never_validated(invite_only):
     )
     taken = invite_only.post("/v1/devices/register", json=_bundle("alice-device"))
     assert taken.status_code == 403
+
+
+def test_malformed_json_is_refused_by_the_invite_gate_not_the_parser(make_settings):
+    # FastAPI decodes a JSON body before it runs dependencies, so a gate written as
+    # a dependency let malformed JSON through to a detailed parser error, unaudited
+    # and without the registration rate limit.
+    settings = make_settings(invite_token=INVITE, registration_rate_limit=3)
+    with TestClient(create_app(settings)) as client:
+        statuses = [
+            client.post(
+                "/v1/devices/register",
+                content=b'{"device_id": ',
+                headers={"content-type": "application/json"},
+            ).status_code
+            for _ in range(4)
+        ]
+        with client.app.state.session_factory() as session:
+            denied = session.scalars(
+                select(AuditEvent.outcome).where(AuditEvent.outcome == "denied_invite")
+            ).all()
+    assert statuses == [403, 403, 403, 429]
+    assert len(denied) == 3
+
+
+def test_with_an_invite_bad_bodies_still_get_validation_errors(invite_only):
+    malformed = invite_only.post(
+        "/v1/devices/register",
+        content=b"not json",
+        headers={"content-type": "application/json", INVITE_TOKEN_HEADER: INVITE},
+    )
+    assert malformed.status_code == 422
+    bundle = _bundle("alice-device")
+    bundle["bundle_signature_b64"] = _bundle("mallory-device")["bundle_signature_b64"]
+    forged = invite_only.post(
+        "/v1/devices/register", json=bundle, headers={INVITE_TOKEN_HEADER: INVITE}
+    )
+    assert forged.status_code == 422
+    assert forged.json()["detail"][0]["loc"][0] == "body"
 
 
 def test_refused_invites_are_audited(invite_only):
@@ -229,3 +271,38 @@ def test_the_relay_purges_expired_ciphertext_on_its_own(make_settings):
                     select(EncryptedMessage.disposition).where(EncryptedMessage.id == message_id)
                 )
     assert disposition == "expired"
+
+
+def test_a_hint_to_a_vanished_socket_does_not_fail_the_send():
+    class VanishedSocket:
+        async def send_json(self, payload):
+            raise WebSocketDisconnect(code=1006)
+
+    async def scenario() -> None:
+        manager = ConnectionManager()
+        socket = VanishedSocket()
+        assert await manager.register("bob-device", socket)  # type: ignore[arg-type]
+        await manager.notify("bob-device", {"type": "message_available", "message_id": 1})
+        assert await manager.register("bob-device", socket)  # the stale entry was dropped
+
+    asyncio.run(scenario())
+
+
+def test_database_errors_do_not_carry_bound_values(database_url):
+    engine = create_database_engine(database_url)
+    try:
+        migrate(engine)
+        insert = text(
+            "INSERT INTO devices (id, agreement_public_key_b64, signing_public_key_b64, "
+            "bundle_signature_b64, token_hash, revoked, created_at) "
+            "VALUES (:id, 'a', 'b', 'c', :token_hash, false, CURRENT_TIMESTAMP)"
+        )
+        secret_digest = "f" * 64
+        with engine.begin() as connection:
+            connection.execute(insert, {"id": "alice-device", "token_hash": secret_digest})
+        with pytest.raises(IntegrityError) as raised:
+            with engine.begin() as connection:
+                connection.execute(insert, {"id": "alice-device", "token_hash": secret_digest})
+        assert secret_digest not in str(raised.value)
+    finally:
+        engine.dispose()

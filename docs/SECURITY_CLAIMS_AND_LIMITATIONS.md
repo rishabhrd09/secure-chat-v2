@@ -65,7 +65,7 @@ Checked by `scripts/smoke_test.py` and `deploy/rehearse.sh` (locally and in CI o
 
 **Access**
 - A production relay will not start unless registration is invite-only, origins are HTTPS, the database is PostgreSQL and trusted proxies are explicit.
-- The invite token is checked in constant time before the request body is validated, rate-limited per IP, and every refusal is audited.
+- The invite token is checked in constant time before the request body is read, rate-limited per IP, and every refusal is audited.
 - Only registered devices can read the key directory.
 
 **Isolation and least privilege**
@@ -75,7 +75,7 @@ Checked by `scripts/smoke_test.py` and `deploy/rehearse.sh` (locally and in CI o
 
 **Operations**
 - No secret or bearer token appears in any container log. A gate searches every log for them.
-- Backups are verified before upload, and a restore drill brings back every row after all of them are deleted.
+- Backups are verified before upload and are write-once for the host (no overwrite, no delete). A restore runs as the schema owner, never the superuser. A restore drill brings back every row after all of them are deleted.
 - A rotated invite token takes effect on the next deploy, and the old one stops working.
 - Images are built only from hash-pinned wheels, pinned by digest, scanned before they are signed, and deployed by digest.
 

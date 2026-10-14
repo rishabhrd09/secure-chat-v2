@@ -35,8 +35,11 @@ def test_migrations_build_exactly_the_schema_the_models_describe(engine):
     assert migrate(engine) == (head_revision(), head_revision())
 
 
-def test_a_database_built_by_v2_alpha_is_adopted_and_keeps_its_rows(engine):
-    Base.metadata.create_all(engine)  # how v2.0.0a0 created its schema
+def test_a_database_without_migration_history_is_refused_untouched(engine):
+    # v1 and v2.0.0a0 built their schema with create_all(). Their constraint names
+    # differ from the migrations' (on PostgreSQL: devices_pkey, not pk_devices), so
+    # stamping such a database would hide drift that breaks a later migration.
+    Base.metadata.create_all(engine)
     with create_session_factory(engine)() as session:
         session.add(
             Device(
@@ -49,7 +52,8 @@ def test_a_database_built_by_v2_alpha_is_adopted_and_keeps_its_rows(engine):
         )
         session.commit()
 
-    assert migrate(engine) == (None, head_revision())
+    with pytest.raises(SchemaOutdated, match="no migration history"):
+        migrate(engine)
     with create_session_factory(engine)() as session:
         assert session.scalar(select(func.count()).select_from(Device)) == 1
 

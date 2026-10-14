@@ -1,12 +1,18 @@
 #!/usr/bin/env bash
 # Restore the relay database from a backup, then bring the stack back up.
 #
-#   secure-chat-restore                                  newest backup under BACKUP_URI
-#   secure-chat-restore secure_chat-20261014T213000Z.dump
+#   secure-chat-restore                                    newest backup (see below)
+#   secure-chat-restore secure_chat-20261014T213000Z.dump  a specific backup
+#   secure-chat-restore --no-start <name>                  restore, leave Caddy and the
+#                                                          relay stopped (rolling back)
 #
-# Caddy and the relay are stopped while the database is replaced, in one
-# transaction. Devices registered after the backup must register again, and
-# messages queued after it are lost; senders' clients resend what is unacknowledged.
+# After a suspected compromise, always name a backup from before it: the host can
+# add backups (never replace or delete them), so "newest" may be the attacker's.
+# The dump is replayed as the schema owner, not the superuser, so a crafted dump
+# can only touch this database's tables.
+#
+# Devices registered after the backup must register again, and messages queued
+# after it are lost; senders' clients resend what is unacknowledged.
 set -euo pipefail
 
 STACK_DIR=${STACK_DIR:-/opt/secure-chat/stack}
@@ -20,11 +26,20 @@ compose() {
   docker compose --project-directory "$STACK_DIR" --env-file "$ENV_FILE" "$@"
 }
 
+# The newest well-formed name that is not dated in the future.
 newest() {
-  grep -E '^secure_chat-[0-9TZ]+\.dump$' | sort | tail -n 1
+  local now
+  now=$(date -u +%Y%m%dT%H%M%SZ)
+  grep -E '^secure_chat-[0-9]{8}T[0-9]{6}Z\.dump$' |
+    awk -v limit="secure_chat-$now.dump" '$0 <= limit' | sort | tail -n 1
 }
 
 main() {
+  local start=yes
+  if [ "${1:-}" = "--no-start" ]; then
+    start=no
+    shift
+  fi
   set -a
   # shellcheck source=/dev/null
   . "$ENV_FILE"
@@ -54,9 +69,24 @@ main() {
 
   echo "restoring $name"
   compose stop caddy relay
-  # Objects are recreated as secure_chat_owner, so the relay role's grants apply again.
-  compose exec -T --user postgres postgres pg_restore --clean --if-exists --no-owner \
-    --role=secure_chat_owner --single-transaction --exit-on-error --dbname=secure_chat <"$tmp"
+  # As secure_chat_owner over TCP, with a password file that lives only for this
+  # command in the container's tmpfs. Objects are recreated owned by that role, so
+  # the relay role's grants apply again.
+  # shellcheck disable=SC2016 # expanded by the container's shell, not this one
+  compose exec -T postgres sh -c '
+    umask 077
+    printf "127.0.0.1:5432:secure_chat:secure_chat_owner:%s\n" \
+      "$(cat /run/secrets/db_owner_password)" >/tmp/.restore.pgpass
+    PGPASSFILE=/tmp/.restore.pgpass pg_restore --host=127.0.0.1 \
+      --username=secure_chat_owner --dbname=secure_chat --no-owner --clean --if-exists \
+      --single-transaction --exit-on-error
+    status=$?
+    rm -f /tmp/.restore.pgpass
+    exit $status' <"$tmp"
+  if [ "$start" = no ]; then
+    echo "restored $name; Caddy and the relay stay stopped (deploy to start them)"
+    return 0
+  fi
   # migrate runs first (the backup may be older than this release), then the relay and Caddy.
   compose up --detach --wait relay caddy
   echo "restored $name"

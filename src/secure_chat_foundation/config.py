@@ -8,6 +8,7 @@ keep secrets out of ``docker inspect`` output and process environments.
 
 from __future__ import annotations
 
+import ipaddress
 import os
 from collections.abc import Mapping
 from dataclasses import dataclass, field
@@ -131,9 +132,7 @@ class Settings:
             problems.append(
                 f"SECURE_CHAT_INVITE_TOKEN is shorter than {MIN_INVITE_TOKEN_LENGTH} characters"
             )
-        trusted = [item.strip() for item in (self.forwarded_allow_ips or "").split(",")]
-        if "*" in trusted:
-            problems.append("SECURE_CHAT_FORWARDED_ALLOW_IPS='*' lets any client spoof its IP")
+        problems.extend(_proxy_problems(self.forwarded_allow_ips))
         return problems
 
     def require_safe_for_environment(self) -> None:
@@ -187,6 +186,29 @@ class Settings:
             tombstone_ttl_days=int(get("TOMBSTONE_TTL_DAYS", "90")),
             purge_interval_seconds=int(get("PURGE_INTERVAL_SECONDS", "3600")),
         )
+
+
+def _proxy_problems(forwarded_allow_ips: str | None) -> list[str]:
+    """Behind a proxy, the trusted list decides whose X-Forwarded-For counts."""
+    trusted = [item.strip() for item in (forwarded_allow_ips or "").split(",") if item.strip()]
+    if not trusted:
+        return [
+            "SECURE_CHAT_FORWARDED_ALLOW_IPS is not set; behind the proxy every client "
+            "would share the proxy's address, and its rate limits"
+        ]
+    problems: list[str] = []
+    for item in trusted:
+        if item == "*":
+            problems.append("SECURE_CHAT_FORWARDED_ALLOW_IPS='*' lets any client spoof its IP")
+            continue
+        try:
+            network = ipaddress.ip_network(item, strict=False)
+        except ValueError:
+            problems.append(f"SECURE_CHAT_FORWARDED_ALLOW_IPS entry {item!r} is not an address")
+            continue
+        if network.prefixlen == 0:
+            problems.append(f"SECURE_CHAT_FORWARDED_ALLOW_IPS entry {item!r} trusts every address")
+    return problems
 
 
 def _optional_bool(value: str | None) -> bool | None:

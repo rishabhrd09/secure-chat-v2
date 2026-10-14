@@ -24,7 +24,9 @@ from fastapi import (
     WebSocket,
     WebSocketDisconnect,
 )
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
+from pydantic import ValidationError
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session
@@ -292,8 +294,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         client_ip = request.client.host if request.client else "unknown"
         app.state.limiter.check(f"{client_ip}:{key}")
 
-    def registration_gate(request: Request) -> None:
-        """Rate limit, then the invite check; both run before the body is parsed."""
+    def check_registration_allowed(request: Request) -> None:
+        """Rate limit, then the invite check. Runs before the body is even read."""
         client_ip = request.client.host if request.client else "unknown"
         app.state.registration_limiter.check(f"{client_ip}:register")
         expected = chosen.invite_token
@@ -331,9 +333,26 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         "/v1/devices/register",
         response_model=DeviceRegisterResponse,
         status_code=201,
-        dependencies=[Depends(registration_gate)],
+        # The body is parsed by hand, after the gate: FastAPI would decode it before
+        # running any dependency. This keeps the schema in the OpenAPI document.
+        openapi_extra={
+            "requestBody": {
+                "required": True,
+                "content": {
+                    "application/json": {"schema": DeviceRegisterRequest.model_json_schema()}
+                },
+            }
+        },
     )
-    def register_device(payload: DeviceRegisterRequest, request: Request) -> DeviceRegisterResponse:
+    async def register_device(request: Request) -> DeviceRegisterResponse:
+        check_registration_allowed(request)
+        try:
+            payload = DeviceRegisterRequest.model_validate_json(await request.body())
+        except ValidationError as exc:
+            errors = exc.errors(include_url=False)
+            raise RequestValidationError(
+                [{**error, "loc": ("body", *error["loc"])} for error in errors]
+            ) from exc
         session: Session = request.state.db
         if session.get(Device, payload.device_id) is not None:
             raise HTTPException(status_code=409, detail="device_id is already registered")

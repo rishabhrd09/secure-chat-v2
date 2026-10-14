@@ -47,11 +47,25 @@ data "aws_iam_policy_document" "relay" {
     }
   }
 
-  # Write and read backups, but never delete them: a compromised host cannot wipe
-  # the backup history (versioning keeps overwritten objects too).
+  # Add backups, never replace or delete them: writes must carry If-None-Match: *,
+  # which S3 refuses when the key exists, and there is no DeleteObject. A compromised
+  # host can add a backup (so incident restores name one from before the compromise)
+  # but cannot rewrite the history.
   statement {
-    sid       = "WriteAndReadBackups"
-    actions   = ["s3:PutObject", "s3:GetObject"]
+    sid       = "AddBackups"
+    actions   = ["s3:PutObject"]
+    resources = ["${aws_s3_bucket.relay.arn}/backups/*"]
+
+    condition {
+      test     = "StringEquals"
+      variable = "s3:if-none-match"
+      values   = ["*"]
+    }
+  }
+
+  statement {
+    sid       = "ReadBackups"
+    actions   = ["s3:GetObject"]
     resources = ["${aws_s3_bucket.relay.arn}/backups/*"]
   }
 
