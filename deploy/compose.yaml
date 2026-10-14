@@ -1,0 +1,136 @@
+# The production stack, for one host. Read docs/DEPLOYMENT.md first.
+#
+#   internet ─► caddy :80/:443 ─► relay :8000 ─► postgres :5432
+#               TLS 1.3, HSTS,     FastAPI,       data volume,
+#               body limit, WSS    non-root       two roles
+#
+# Only caddy is on a network with a route to the internet. The relay and
+# Postgres sit on internal networks with no way out, so a compromised relay
+# cannot download tools or send data anywhere directly.
+#
+# Variables (release.env): RELAY_IMAGE (pinned by digest), SECURE_CHAT_DOMAIN,
+# and optionally SECRETS_DIR. Secrets are files that Compose mounts into only
+# the containers that need them; bin/secure-chat-secrets creates them.
+name: secure-chat
+
+x-hardening: &hardening
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  restart: unless-stopped
+  logging:
+    driver: json-file
+    options: { max-size: "10m", max-file: "5" }
+
+services:
+  postgres:
+    <<: *hardening
+    image: postgres:17-alpine@sha256:b0f9560a2de083e2cc7382e75f808c7381a32852a7ec49117deedb300e552b24
+    # The entrypoint starts as root to prepare directories, then drops to the postgres user.
+    cap_add: [CHOWN, DAC_OVERRIDE, FOWNER, SETGID, SETUID]
+    environment:
+      POSTGRES_DB: secure_chat
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD_FILE: /run/secrets/postgres_superuser_password
+      # Local socket logins only as the matching OS user; network logins need SCRAM passwords.
+      POSTGRES_INITDB_ARGS: --auth-local=peer --auth-host=scram-sha-256
+    secrets: [postgres_superuser_password, db_owner_password, db_app_password]
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./postgres/initdb:/docker-entrypoint-initdb.d:ro
+    tmpfs: [/var/run/postgresql, /tmp]
+    shm_size: 128mb
+    networks: [db]
+    healthcheck:
+      test: ["CMD", "pg_isready", "--username=postgres", "--dbname=secure_chat"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+    stop_grace_period: 30s
+
+  # One-shot: brings the schema to this release before the relay starts.
+  migrate:
+    <<: *hardening
+    image: ${RELAY_IMAGE:?set RELAY_IMAGE in release.env}
+    restart: "no"
+    command: ["secure-chat-admin", "migrate"]
+    environment:
+      SECURE_CHAT_DATABASE_URL: postgresql+psycopg://secure_chat_owner@postgres:5432/secure_chat
+      SECURE_CHAT_DATABASE_PASSWORD_FILE: /run/secrets/db_owner_password
+    secrets: [db_owner_password]
+    networks: [db]
+    healthcheck: { disable: true }
+    depends_on:
+      postgres: { condition: service_healthy }
+
+  relay:
+    <<: *hardening
+    image: ${RELAY_IMAGE:?set RELAY_IMAGE in release.env}
+    environment:
+      SECURE_CHAT_ENV: production
+      # A role that can read and write rows but cannot change the schema.
+      SECURE_CHAT_DATABASE_URL: postgresql+psycopg://secure_chat_app@postgres:5432/secure_chat
+      SECURE_CHAT_DATABASE_PASSWORD_FILE: /run/secrets/db_app_password
+      SECURE_CHAT_INVITE_TOKEN_FILE: /run/secrets/invite_token
+      SECURE_CHAT_ALLOWED_ORIGINS: https://${SECURE_CHAT_DOMAIN:?set SECURE_CHAT_DOMAIN in release.env}
+      # Only Caddy, on the app network, may set X-Forwarded-For.
+      SECURE_CHAT_FORWARDED_ALLOW_IPS: 172.30.0.0/24
+    secrets: [db_app_password, invite_token]
+    tmpfs: [/tmp]
+    networks: [app, db]
+    mem_limit: 512m
+    pids_limit: 256
+    stop_grace_period: 15s
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+
+  caddy:
+    <<: *hardening
+    image: caddy:2.11-alpine@sha256:d8542f48d34a9cf4e4c11a478865229840e87e4c96ea3f439101f31a5d35f75f
+    cap_add: [NET_BIND_SERVICE]
+    # Caddy reads its config only at start; a new Caddyfile hash makes `up` recreate it.
+    labels:
+      org.secure-chat.caddyfile-sha256: ${CADDYFILE_SHA256:-unknown}
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      CADDY_SITE_ADDRESSES: ${CADDY_SITE_ADDRESSES:-${SECURE_CHAT_DOMAIN}}
+      CADDY_EXTRA_GLOBAL_OPTIONS: ${CADDY_EXTRA_GLOBAL_OPTIONS:-}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    tmpfs: [/tmp]
+    networks:
+      public:
+        gw_priority: 1
+      app: {}
+    mem_limit: 256m
+    pids_limit: 256
+    depends_on:
+      relay: { condition: service_healthy }
+
+networks:
+  public: {}
+  app:
+    internal: true
+    ipam:
+      config: [{ subnet: 172.30.0.0/24 }]
+  db:
+    internal: true
+
+volumes:
+  pgdata: {}
+  caddy_data: {}
+  caddy_config: {}
+
+secrets:
+  postgres_superuser_password:
+    file: ${SECRETS_DIR:-./secrets}/postgres_superuser_password
+  db_owner_password:
+    file: ${SECRETS_DIR:-./secrets}/db_owner_password
+  db_app_password:
+    file: ${SECRETS_DIR:-./secrets}/db_app_password
+  invite_token:
+    file: ${SECRETS_DIR:-./secrets}/invite_token

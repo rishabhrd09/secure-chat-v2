@@ -1,0 +1,8 @@
+[Unit]
+Description=Back up the Secure Chat relay database to S3
+Requires=docker.service
+After=docker.service secure-chat.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/secure-chat-backup

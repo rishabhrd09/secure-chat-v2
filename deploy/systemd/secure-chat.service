@@ -1,0 +1,16 @@
+[Unit]
+Description=Secure Chat relay stack (Docker Compose)
+Requires=docker.service
+After=docker.service network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/bin/secure-chat-deploy
+ExecStop=/usr/bin/docker compose --project-directory /opt/secure-chat/stack --env-file /opt/secure-chat/stack/release.env down
+# The first boot may wait for DNS to point at the instance.
+TimeoutStartSec=60min
+
+[Install]
+WantedBy=multi-user.target

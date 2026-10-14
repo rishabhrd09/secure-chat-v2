@@ -1,11 +1,9 @@
-.git
-.venv
-__pycache__
-.pytest_cache
-.mypy_cache
-.ruff_cache
-*.db
-*.json
-*.key
-*.pem
-tls_lab/pki/out
+# Allowlist: the image needs the package source, its metadata and the lock files only.
+*
+!src/
+!requirements/
+!pyproject.toml
+!README.md
+!LICENSE
+**/__pycache__
+**/*.py[cod]

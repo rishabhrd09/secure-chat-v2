@@ -1,0 +1,56 @@
+#!/usr/bin/env bash
+# Logical backup of the relay database: pg_dump (custom format), checked, shipped.
+#
+#   BACKUP_URI=s3://bucket/backups   production (release.env), via the instance role
+#   BACKUP_URI=file:///some/dir      the local rehearsal
+#
+# The database holds public keys, token hashes, queued ciphertext and content-free
+# tombstones, never plaintext or private keys. Backups are still access-controlled
+# and encrypted at rest, because who-talks-to-whom metadata is sensitive.
+set -euo pipefail
+
+STACK_DIR=${STACK_DIR:-/opt/secure-chat/stack}
+ENV_FILE=${ENV_FILE:-$STACK_DIR/release.env}
+
+# Global, so the EXIT trap can still see it after main returns.
+tmp=""
+trap '[ -z "$tmp" ] || rm -f "$tmp"' EXIT
+
+compose() {
+  docker compose --project-directory "$STACK_DIR" --env-file "$ENV_FILE" "$@"
+}
+
+main() {
+  set -a
+  # shellcheck source=/dev/null
+  . "$ENV_FILE"
+  set +a
+  : "${BACKUP_URI:?BACKUP_URI is not set}"
+  local name
+  name="secure_chat-$(date -u +%Y%m%dT%H%M%SZ).dump"
+  tmp=$(mktemp "${TMPDIR:-/tmp}/secure-chat-backup.XXXXXX")
+
+  compose exec -T --user postgres postgres \
+    pg_dump --format=custom --dbname=secure_chat >"$tmp"
+  if [ ! -s "$tmp" ]; then
+    echo "error: the dump is empty" >&2
+    exit 1
+  fi
+  # An unreadable backup is not a backup: list its contents before shipping it.
+  compose exec -T --user postgres postgres pg_restore --list <"$tmp" >/dev/null
+
+  case "$BACKUP_URI" in
+    s3://*) aws s3 cp "$tmp" "$BACKUP_URI/$name" --only-show-errors ;;
+    file://*)
+      mkdir -p "${BACKUP_URI#file://}"
+      cp "$tmp" "${BACKUP_URI#file://}/$name"
+      ;;
+    *)
+      echo "error: unsupported BACKUP_URI $BACKUP_URI" >&2
+      exit 1
+      ;;
+  esac
+  echo "backup written: $BACKUP_URI/$name ($(wc -c <"$tmp" | tr -d ' ') bytes)"
+}
+
+main "$@"

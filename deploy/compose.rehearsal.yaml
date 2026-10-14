@@ -1,0 +1,40 @@
+# Local rehearsal of the production stack: deploy/rehearse.sh uses this.
+#
+# Same images, networks, roles and hardening as production. Only the edge
+# differs: Caddy signs certificates with its own local CA instead of Let's
+# Encrypt, and its ports listen on 127.0.0.1 only. The smoke-test container
+# reaches Caddy under a production-like hostname over the Docker network.
+services:
+  caddy:
+    environment:
+      CADDY_EXTRA_GLOBAL_OPTIONS: local_certs
+      CADDY_SITE_ADDRESSES: "chat.rehearsal.test, localhost"
+    ports: !override
+      - "127.0.0.1:8080:80"
+      - "127.0.0.1:8443:443"
+    networks:
+      public:
+        gw_priority: 1
+        aliases: [chat.rehearsal.test]
+      app: {}
+
+  smoke:
+    image: ${RELAY_IMAGE:?set RELAY_IMAGE}
+    profiles: [smoke]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    tmpfs: [/tmp]
+    networks: [public]
+    entrypoint: ["python", "/smoke/smoke_test.py"]
+    command:
+      - --url=https://chat.rehearsal.test
+      - --invite-token-file=/run/secrets/invite_token
+    environment:
+      # Trust Caddy's local CA, exactly as a client would trust a private CA. Only the
+      # public root certificate is mounted; Caddy's data volume holds the CA's key.
+      SSL_CERT_FILE: /smoke/caddy-root.crt
+    secrets: [invite_token]
+    volumes:
+      - ../scripts/smoke_test.py:/smoke/smoke_test.py:ro
+      - ${REHEARSAL_CA_FILE:?set by rehearse.sh}:/smoke/caddy-root.crt:ro

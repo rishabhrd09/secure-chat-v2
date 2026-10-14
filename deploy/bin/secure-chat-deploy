@@ -1,0 +1,94 @@
+#!/usr/bin/env bash
+# Bring this host to the release that Terraform wrote to S3: sync the stack
+# files, make sure the secrets exist, pull the images (pinned by digest),
+# migrate, start the relay, wait for DNS, then start Caddy.
+#
+#   secure-chat-deploy                 full deploy (boot, and after `terraform apply`)
+#   secure-chat-deploy --install-only  sync files and install units, start nothing
+#
+# Runs as root: from secure-chat.service at boot, or through SSM Run Command.
+set -euo pipefail
+
+APP_DIR=/opt/secure-chat
+STACK_DIR=$APP_DIR/stack
+# Written once by user-data: CONFIG_URI (s3://bucket/config) and AWS_REGION.
+BOOTSTRAP_ENV=/etc/secure-chat/bootstrap.env
+
+compose() {
+  docker compose --project-directory "$STACK_DIR" --env-file "$STACK_DIR/release.env" "$@"
+}
+
+# Replace a file atomically (a new inode), so a running copy is never half-written.
+install_file() {
+  local source=$1 target=$2 mode=$3
+  install -m "$mode" "$source" "$target.new"
+  mv -f "$target.new" "$target"
+}
+
+sync_stack() {
+  install -d -m 0755 "$STACK_DIR"
+  aws s3 sync "$CONFIG_URI/" "$STACK_DIR/" --delete --only-show-errors --region "$AWS_REGION"
+  chmod 0755 "$STACK_DIR"/bin/* "$STACK_DIR"/postgres/initdb/*.sh
+  local file
+  for file in "$STACK_DIR"/bin/*; do
+    install_file "$file" "/usr/local/bin/$(basename "$file")" 0755
+  done
+  for file in "$STACK_DIR"/systemd/*; do
+    install_file "$file" "/etc/systemd/system/$(basename "$file")" 0644
+  done
+  systemctl daemon-reload
+  systemctl enable secure-chat.service >/dev/null
+  systemctl enable --now secure-chat-backup.timer >/dev/null
+}
+
+# Caddy asks Let's Encrypt for a certificate as soon as it starts. Failed
+# validations count against rate limits, so wait until the hostname points here.
+wait_for_dns() {
+  local token public_ip resolved attempt
+  token=$(curl -fsS -X PUT http://169.254.169.254/latest/api/token \
+    -H "X-aws-ec2-metadata-token-ttl-seconds: 60")
+  public_ip=$(curl -fsS -H "X-aws-ec2-metadata-token: $token" \
+    http://169.254.169.254/latest/meta-data/public-ipv4)
+  for attempt in $(seq 1 180); do
+    resolved=$(getent ahostsv4 "$SECURE_CHAT_DOMAIN" | awk 'NR == 1 { print $1 }' || true)
+    if [ "$resolved" = "$public_ip" ]; then
+      return 0
+    fi
+    if [ "$attempt" = 1 ]; then
+      echo "waiting for $SECURE_CHAT_DOMAIN to resolve to $public_ip" \
+        "(it resolves to: ${resolved:-nothing}); set the IP in DuckDNS"
+    fi
+    sleep 15
+  done
+  echo "warning: $SECURE_CHAT_DOMAIN still does not resolve here; starting Caddy anyway" >&2
+}
+
+registry_login() {
+  if [[ "$RELAY_IMAGE" == *.dkr.ecr.*.amazonaws.com/* ]]; then
+    aws ecr get-login-password --region "$AWS_REGION" |
+      docker login --username AWS --password-stdin "${RELAY_IMAGE%%/*}" >/dev/null
+  fi
+}
+
+main() {
+  # shellcheck source=/dev/null
+  . "$BOOTSTRAP_ENV"
+  sync_stack
+  if [ "${1:-}" = "--install-only" ]; then
+    return 0
+  fi
+  set -a
+  # shellcheck source=/dev/null
+  . "$STACK_DIR/release.env"
+  set +a
+  secure-chat-secrets
+  registry_login
+  compose pull --quiet
+  compose up --detach --wait relay
+  wait_for_dns
+  compose up --detach --wait caddy
+  docker image prune --force >/dev/null
+  echo "deployed $RELAY_IMAGE for https://$SECURE_CHAT_DOMAIN"
+}
+
+main "$@"

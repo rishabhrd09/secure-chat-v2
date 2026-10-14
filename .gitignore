@@ -18,3 +18,5 @@ tls_lab/pki/out/
 pcaps/
 coverage.xml
 htmlcov/
+.coverage
+.rehearsal/

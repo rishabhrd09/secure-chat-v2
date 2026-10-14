@@ -1,0 +1,65 @@
+#!/usr/bin/env bash
+# Restore the relay database from a backup, then bring the stack back up.
+#
+#   secure-chat-restore                                  newest backup under BACKUP_URI
+#   secure-chat-restore secure_chat-20261014T213000Z.dump
+#
+# Caddy and the relay are stopped while the database is replaced, in one
+# transaction. Devices registered after the backup must register again, and
+# messages queued after it are lost; senders' clients resend what is unacknowledged.
+set -euo pipefail
+
+STACK_DIR=${STACK_DIR:-/opt/secure-chat/stack}
+ENV_FILE=${ENV_FILE:-$STACK_DIR/release.env}
+
+# Global, so the EXIT trap can still see it after main returns.
+tmp=""
+trap '[ -z "$tmp" ] || rm -f "$tmp"' EXIT
+
+compose() {
+  docker compose --project-directory "$STACK_DIR" --env-file "$ENV_FILE" "$@"
+}
+
+newest() {
+  grep -E '^secure_chat-[0-9TZ]+\.dump$' | sort | tail -n 1
+}
+
+main() {
+  set -a
+  # shellcheck source=/dev/null
+  . "$ENV_FILE"
+  set +a
+  : "${BACKUP_URI:?BACKUP_URI is not set}"
+  local name=${1:-}
+  tmp=$(mktemp "${TMPDIR:-/tmp}/secure-chat-restore.XXXXXX")
+
+  case "$BACKUP_URI" in
+    s3://*)
+      name=${name:-$(aws s3 ls "$BACKUP_URI/" | awk '{ print $4 }' | newest)}
+      [ -n "$name" ] && aws s3 cp "$BACKUP_URI/$name" "$tmp" --only-show-errors
+      ;;
+    file://*)
+      name=${name:-$(cd "${BACKUP_URI#file://}" && printf '%s\n' secure_chat-*.dump | newest)}
+      [ -n "$name" ] && cp "${BACKUP_URI#file://}/$name" "$tmp"
+      ;;
+    *)
+      echo "error: unsupported BACKUP_URI $BACKUP_URI" >&2
+      exit 1
+      ;;
+  esac
+  if [ -z "$name" ]; then
+    echo "error: no backup found under $BACKUP_URI" >&2
+    exit 1
+  fi
+
+  echo "restoring $name"
+  compose stop caddy relay
+  # Objects are recreated as secure_chat_owner, so the relay role's grants apply again.
+  compose exec -T --user postgres postgres pg_restore --clean --if-exists --no-owner \
+    --role=secure_chat_owner --single-transaction --exit-on-error --dbname=secure_chat <"$tmp"
+  # migrate runs first (the backup may be older than this release), then the relay and Caddy.
+  compose up --detach --wait relay caddy
+  echo "restored $name"
+}
+
+main "$@"

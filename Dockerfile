@@ -1,13 +1,45 @@
-FROM python:3.12-slim
+# syntax=docker/dockerfile:1
+# The relay image: slim, non-root, read-only friendly, with hash-pinned dependencies.
+#   docker build -t secure-chat-relay .
+# Base images are pinned by digest; Dependabot proposes updates (.github/dependabot.yml).
+ARG PYTHON_IMAGE=python:3.12-slim-trixie@sha256:a6e34c598f2467ed0e9a8d349809fcd8b5c603269512df273a0bb1784edc11b1
 
-ENV PYTHONDONTWRITEBYTECODE=1 \
-    PYTHONUNBUFFERED=1
-
-RUN useradd --create-home --uid 10001 appuser
-WORKDIR /app
+FROM ${PYTHON_IMAGE} AS build
+ENV PIP_DISABLE_PIP_VERSION_CHECK=1 \
+    PIP_NO_CACHE_DIR=1 \
+    PIP_ROOT_USER_ACTION=ignore
+WORKDIR /build
+COPY requirements/ requirements/
+# Every runtime dependency is pinned by version and SHA-256, and must be a prebuilt wheel.
+RUN python -m venv /opt/venv \
+ && /opt/venv/bin/pip install --require-hashes --no-deps --only-binary=:all: -r requirements/runtime.txt \
+ && pip install --require-hashes --no-deps -r requirements/build.txt
 COPY pyproject.toml README.md LICENSE ./
-COPY src ./src
-RUN python -m pip install --no-cache-dir .
-USER appuser
+COPY src/ src/
+RUN pip wheel --no-deps --no-build-isolation --wheel-dir /dist . \
+ && /opt/venv/bin/pip install --no-deps /dist/*.whl \
+ && /opt/venv/bin/pip check \
+ && /opt/venv/bin/pip uninstall --yes pip
+
+FROM ${PYTHON_IMAGE} AS runtime
+ARG VERSION=dev
+LABEL org.opencontainers.image.title="secure-chat-relay" \
+      org.opencontainers.image.description="Server-blind ciphertext relay for Secure Chat v2 (educational E2EE protocol)" \
+      org.opencontainers.image.licenses="MIT" \
+      org.opencontainers.image.version="${VERSION}"
+# The base image's pip is not used at runtime; removing it also removes its scanner findings.
+RUN python -m pip uninstall --yes --root-user-action=ignore pip \
+ && groupadd --system --gid 10001 relay \
+ && useradd --system --uid 10001 --gid 10001 --no-create-home --shell /usr/sbin/nologin relay
+COPY --from=build /opt/venv /opt/venv
+ENV PATH=/opt/venv/bin:$PATH \
+    PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    SECURE_CHAT_HOST=0.0.0.0 \
+    SECURE_CHAT_PORT=8000 \
+    SECURE_CHAT_LOG_FORMAT=json
+USER 10001:10001
 EXPOSE 8000
+HEALTHCHECK --interval=15s --timeout=3s --start-period=20s --retries=3 \
+  CMD ["python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/readyz', timeout=2)"]
 CMD ["secure-chat-api"]
