@@ -25,3 +25,4 @@ deploy/terraform/.terraform/
 *.tfstate
 *.tfstate.*
 deploy/terraform/terraform.tfvars
+*.tfplan

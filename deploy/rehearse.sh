@@ -70,6 +70,29 @@ EOF
   echo "==> smoke test through Caddy (TLS, WSS, invite-only, E2EE round trip)"
   compose run --rm smoke
 
+  echo "==> isolation and least privilege"
+  if compose exec -T relay python -c \
+    "import socket; socket.create_connection(('1.1.1.1', 443), timeout=3)" 2>/dev/null; then
+    echo "FAIL: the relay container can reach the internet" >&2
+    return 1
+  fi
+  echo "the relay container has no route to the internet"
+  if compose exec -T relay sh -c "touch /opt/venv/probe" 2>/dev/null; then
+    echo "FAIL: the relay's root filesystem is writable" >&2
+    return 1
+  fi
+  echo "the relay's root filesystem is read-only (uid $(compose exec -T relay id -u))"
+  local sql
+  for sql in "CREATE TABLE intruder (i int)" "DROP TABLE audit_events" "TRUNCATE devices"; do
+    if compose exec -T -e PGPASSWORD="$(cat "$work/secrets/db_app_password")" postgres \
+      psql "host=127.0.0.1 user=secure_chat_app dbname=secure_chat" --command="$sql" \
+      >/dev/null 2>&1; then
+      echo "FAIL: the relay's database role could run: $sql" >&2
+      return 1
+    fi
+  done
+  echo "the relay's database role cannot create, drop or truncate tables"
+
   echo "==> backup and restore drill"
   "$here/bin/secure-chat-backup"
   local before after
