@@ -14,6 +14,8 @@
   - The compromised-host case: backups are now write-once (`If-None-Match` is required by the instance role), and a restore runs as the schema owner instead of the superuser.
   - The smoke test's WebSocket refusal checks passed even with the Origin check removed. They now require a 403 to the upgrade itself.
   - Found by the end-to-end checks: `Retry-After` was rounded down, so a client that waited exactly as told was refused again. It is rounded up now.
+  - Found by end-to-end verification: a request that failed at the proxy (a 502 while the relay restarted) went to Caddy's error log with all its headers, invite token included. Caddy's default logger now drops that header, and the rehearsal forces this case before its leak gate.
+  - Database connections give up after 5 s instead of hanging for the TCP timeout (75 s on macOS, about two minutes on Linux).
   - The Postgres health check could pass during first-time initialisation; it now checks over TCP.
   - A Docker restart (a security update) would have stopped and redeployed the stack. The unit no longer depends on `docker.service` that way, and a reboot starts the last deployed release instead of pulling in undeployed changes.
   - `gw_priority` needs Docker 28, but Amazon Linux 2023 ships Docker 25; it is gone.

@@ -128,7 +128,7 @@ A control you have never seen fail is a control you cannot explain. Undo each ch
 
 | # | Break | Then | The safety net that catches it |
 |---|---|---|---|
-| D1 | Delete the `request>headers>X-Invite-Token delete` line from `deploy/Caddyfile` | `./deploy/rehearse.sh` | The leak gate: `LEAK: invite_token appears in the logs`. This exact bug was found this way. |
+| D1 | Delete either `request>headers>X-Invite-Token delete` line from `deploy/Caddyfile` (access log or error log) | `./deploy/rehearse.sh` | The leak gate: `LEAK: invite_token appears in the logs`. Both bugs were found this way. |
 | D2 | Set `SECURE_CHAT_FORWARDED_ALLOW_IPS: "*"` in `deploy/compose.yaml` | `dc up -d --wait relay` | The relay refuses to start: any client could then fake its IP and dodge the rate limits |
 | D3 | Add a column to a model in `api/models.py` without a migration | `.venv/bin/python -m pytest tests/test_migrations.py` | The schema-drift test diffs the migrations against the models |
 | D4 | Remove the `check_registration_allowed(request)` call from the register route | `.venv/bin/python -m pytest tests/test_hardening.py tests/test_client_transport.py` | The invite and registration rate-limit tests fail |
