@@ -2,7 +2,9 @@
 # The relay image: slim, non-root, read-only friendly, with hash-pinned dependencies.
 #   docker build -t secure-chat-relay .
 # Base images are pinned by digest; Dependabot proposes updates (.github/dependabot.yml).
-ARG PYTHON_IMAGE=python:3.12-slim-trixie@sha256:a6e34c598f2467ed0e9a8d349809fcd8b5c603269512df273a0bb1784edc11b1
+# Alpine rather than Debian slim: on 2026-10-14 Trivy found 1 medium issue here against
+# 166 (44 high, none fixable) in python:3.12-slim-trixie, mostly in OS packages the relay never uses.
+ARG PYTHON_IMAGE=python:3.12-alpine3.24@sha256:1b668429b3511ab407d8e00648891631b0b1a4d7e15e3ca70f38ab5b91ad4ab4
 
 FROM ${PYTHON_IMAGE} AS build
 ENV PIP_DISABLE_PIP_VERSION_CHECK=1 \
@@ -29,8 +31,8 @@ LABEL org.opencontainers.image.title="secure-chat-relay" \
       org.opencontainers.image.version="${VERSION}"
 # The base image's pip is not used at runtime; removing it also removes its scanner findings.
 RUN python -m pip uninstall --yes --root-user-action=ignore pip \
- && groupadd --system --gid 10001 relay \
- && useradd --system --uid 10001 --gid 10001 --no-create-home --shell /usr/sbin/nologin relay
+ && addgroup -S -g 10001 relay \
+ && adduser -S -D -H -u 10001 -G relay -s /sbin/nologin relay
 COPY --from=build /opt/venv /opt/venv
 ENV PATH=/opt/venv/bin:$PATH \
     PYTHONDONTWRITEBYTECODE=1 \

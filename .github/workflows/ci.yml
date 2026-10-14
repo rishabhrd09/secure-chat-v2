@@ -2,24 +2,139 @@ name: CI
 
 on:
   push:
+    branches: [main]
   pull_request:
 
+# Every action is pinned to a full commit SHA (the tag is in the comment), so a
+# moved or compromised tag cannot change what runs. Dependabot proposes updates.
 permissions:
   contents: read
 
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
-  test-and-scan:
-    runs-on: ubuntu-latest
+  test:
+    name: Lint, types, tests, dependency audit
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
         with:
           python-version: "3.12"
           cache: pip
-      - run: python -m pip install --upgrade pip
+      # The same hash-pinned versions the container ships, then the dev tools.
+      - run: python -m pip install --require-hashes --no-deps -r requirements/runtime.txt
       - run: python -m pip install -e ".[dev]"
       - run: ruff check .
       - run: mypy src
-      - run: pytest --junitxml=test-results.xml
+      - run: pytest --cov --cov-report=term --junitxml=test-results.xml
       - run: bandit -q -r src
-      - run: pip-audit
+      - run: pip-audit -r requirements/runtime.txt --disable-pip --require-hashes
+      - uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7 # v10.2.0
+      - name: Lock files match pyproject.toml
+        run: |
+          make lock
+          git diff --exit-code requirements/
+
+  postgres:
+    name: Tests on PostgreSQL 17
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:17-alpine@sha256:b0f9560a2de083e2cc7382e75f808c7381a32852a7ec49117deedb300e552b24
+        env:
+          POSTGRES_PASSWORD: ci-only-password
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s --health-timeout 3s --health-retries 20
+    env:
+      SECURE_CHAT_TEST_DATABASE_URL: postgresql+psycopg://postgres:ci-only-password@localhost:5432/postgres
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: python -m pip install --require-hashes --no-deps -r requirements/runtime.txt
+      - run: python -m pip install -e ".[dev]"
+      - run: pytest -q
+
+  image:
+    name: Image build and scans
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build
+        env:
+          VERSION: ${{ github.sha }}
+        run: docker build --tag secure-chat-relay:ci --build-arg VERSION="$VERSION" .
+      - name: The image runs read-only, as non-root, with no capabilities
+        run: |
+          docker run --detach --name relay --read-only --tmpfs /tmp --cap-drop ALL \
+            --security-opt no-new-privileges -e SECURE_CHAT_DATABASE_URL=sqlite:////tmp/relay.db \
+            -p 127.0.0.1:8000:8000 secure-chat-relay:ci
+          for _ in $(seq 1 30); do curl -fsS http://127.0.0.1:8000/readyz && break; sleep 1; done
+          test "$(docker exec relay id -u)" = 10001
+          docker rm --force relay
+      - name: Production mode refuses unsafe settings
+        run: |
+          status=0
+          docker run --rm -e SECURE_CHAT_ENV=production secure-chat-relay:ci || status=$?
+          test "$status" = 2
+      - name: Vulnerabilities in the image (fail on fixable high or critical)
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: secure-chat-relay:ci
+          severity: CRITICAL,HIGH
+          ignore-unfixed: true
+          exit-code: "1"
+      - name: Misconfigurations in Dockerfile, Compose and Terraform
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          scan-type: config
+          scan-ref: .
+          exit-code: "1"
+
+  rehearsal:
+    name: Production stack rehearsal
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Caddy with its local CA, smoke test, backup/restore drill, secret-leak gate.
+      - run: ./deploy/rehearse.sh
+      - if: failure()
+        run: docker compose -p secure-chat-rehearsal logs --no-color
+      - if: always()
+        run: ./deploy/rehearse.sh down
+
+  infrastructure:
+    name: Terraform and shell scripts
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        with:
+          terraform_version: "1.14.*"
+          terraform_wrapper: false
+      - run: terraform -chdir=deploy/terraform fmt -check -recursive
+      - run: terraform -chdir=deploy/terraform init -backend=false -input=false
+      - run: terraform -chdir=deploy/terraform validate
+      - run: shellcheck deploy/bin/* deploy/rehearse.sh deploy/postgres/initdb/*.sh
