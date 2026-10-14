@@ -56,10 +56,12 @@ data "aws_iam_policy_document" "relay" {
     actions   = ["s3:PutObject"]
     resources = ["${aws_s3_bucket.relay.arn}/backups/*"]
 
+    # AWS's documented form: the If-None-Match header must be present (S3 accepts only
+    # "*" for it on PutObject). docs.aws.amazon.com/AmazonS3/latest/userguide/conditional-writes-enforce.html
     condition {
-      test     = "StringEquals"
+      test     = "Null"
       variable = "s3:if-none-match"
-      values   = ["*"]
+      values   = ["false"]
     }
   }
 
