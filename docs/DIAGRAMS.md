@@ -1,6 +1,6 @@
 # Secure Chat v2 in diagrams
 
-These diagrams render on GitHub (Mermaid). They describe the code as of Phase 0 of the [v2 roadmap](V2_ROADMAP.md). For the reasoning behind each design choice, follow the ADR links.
+These diagrams render on GitHub (Mermaid). They describe the code as of Phase 1 of the [v2 roadmap](V2_ROADMAP.md): the Phase 0 application plus its production deployment. For the reasoning behind each design choice, follow the ADR links.
 
 ## 1. System architecture
 
@@ -20,7 +20,7 @@ flowchart LR
     direction TB
     b_cli["CLI commands"] ~~~ b_crypto["Crypto core"] ~~~ b_state[("Encrypted state file")] ~~~ b_quarantine["Quarantine"]
   end
-  database[("Database<br/>devices · messages · audit")]
+  database[("PostgreSQL<br/>devices · messages · audit")]
   operator["secure-chat-admin<br/>purge · revoke-device"]
   alice -- "HTTPS: send" --> relay
   relay -- "HTTPS + WSS: inbox, hints" --> bob
@@ -152,36 +152,38 @@ stateDiagram-v2
 
 ## 8. Module dependencies
 
-Arrows point from a module to what it imports. Several modules also import the lower-level crypto helpers (`identity`, `encoding`) directly; those edges are left out for readability. The TLS lab is self-contained.
+Arrows point from a module to what it imports. Boxes with several names group modules at the same level. Several modules also import the lower-level crypto helpers (`identity`, `encoding`) directly; those edges are left out for readability. The TLS lab is self-contained.
 
 ```mermaid
 flowchart TB
   subgraph client_pkg["client/"]
+    direction TB
     cli["cli.py"] --> api_client["api_client.py"]
     cli --> store["store.py"]
   end
   subgraph api_pkg["api/"]
-    app["app.py"] --> auth["auth.py"] & tickets["tickets.py"] & sockets["websockets.py"] & limiter["rate_limit.py"] & schemas["schemas.py"]
-    app --> retention["retention.py"]
-    app --> revocation["revocation.py"]
-    admin["admin.py"] --> retention
-    admin --> revocation
-    revocation --> retention
-    app & admin --> db["db.py"]
-    db & auth & retention & revocation --> models["models.py"]
+    direction TB
+    app["app.py<br/>routes and middleware"] --> guards["auth · tickets<br/>rate_limit · websockets"]
+    app --> schemas["schemas.py"]
+    app --> ops["retention · revocation<br/>audit · logs"]
+    admin["admin.py<br/>operator CLI"] --> ops
+    app & admin --> db["db.py<br/>+ migrations/"]
+    guards & ops & db --> models["models.py"]
   end
   subgraph crypto_pkg["crypto/"]
+    direction TB
     session["session.py"] --> ratchet["ratchet.py"] --> kdf["kdf.py"]
     session --> identity["identity.py"] --> encoding["encoding.py"]
   end
   subgraph tls_pkg["tls_lab/ (standalone)"]
+    direction TB
     tls_cli["cli.py"] --> peer["peer.py"] --> contexts["contexts.py"]
     peer --> framing["framing.py"]
   end
-  dispositions["dispositions.py"]
+  shared["config.py · dispositions.py"]
   cli & store & api_client --> session
   app & schemas --> session
-  cli & api_client & schemas --> dispositions
+  client_pkg & api_pkg --> shared
 ```
 
 ## 9. Roadmap
@@ -190,7 +192,7 @@ flowchart TB
 flowchart TB
   subgraph early["Weeks 1-5: credibility"]
     direction LR
-    p0["0 · Fix the five gaps<br/>done"] --> p1["1 · Deploy on AWS"] --> p2["2 · Automation and signing"]
+    p0["0 · Fix the five gaps<br/>done"] --> p1["1 · Deploy on AWS<br/>built, rehearsed"] --> p2["2 · Automation and signing<br/>partly done"]
   end
   subgraph middle["Weeks 6-12: what target teams ask for"]
     direction LR
@@ -202,7 +204,56 @@ flowchart TB
   end
   early --> middle --> late
   classDef done stroke-width:3px
-  class p0 done
+  class p0,p1 done
+```
+
+## 10. Production deployment
+
+One host on AWS, built by Terraform ([ADR-012](adr/012-single-host-aws-deployment.md)). Only Caddy can reach the internet. The relay and Postgres sit on internal networks, and the relay's database role cannot change the schema ([ADR-014](adr/014-migrations-and-least-privilege-database-roles.md)).
+
+```mermaid
+flowchart TB
+  client["Clients<br/>HTTPS and WSS"]
+  subgraph aws["AWS, ap-south-1"]
+    direction TB
+    subgraph host["EC2 host: no SSH, IMDSv2 hop limit 1"]
+      direction LR
+      caddy["Caddy<br/>TLS 1.3, X25519MLKEM768"] -- "app network<br/>(internal)" --> relay["Relay<br/>read-only, non-root"]
+      relay -- "db network<br/>(internal)" --> pg[("PostgreSQL 17<br/>owner and app roles")]
+      migrate["migrate<br/>one-shot, owner role"] --> pg
+    end
+    subgraph services["Reached with the instance role"]
+      direction LR
+      s3[("S3 + KMS<br/>config, backups, flow logs")] ~~~ ssm["SSM + KMS<br/>secrets"]
+    end
+    host -. "config, backups, secrets" .-> services
+  end
+  client --> caddy
+```
+
+## 11. Release and deploy pipeline
+
+Nothing reaches the server unless it is pinned, scanned and rehearsed. Secrets never pass through CI.
+
+```mermaid
+flowchart TB
+  subgraph every["Every push and pull request (jobs run in parallel)"]
+    direction LR
+    push["Push"] --> tests["Tests on SQLite and Postgres<br/>lint, types, audits"]
+    push --> scans["Image and IaC scans"]
+    push --> rehearsal["Production rehearsal<br/>smoke, isolation, restore, leak gate"]
+  end
+  subgraph release["A release tag"]
+    direction LR
+    build["Build amd64 + arm64<br/>SBOM, provenance"] --> scan{{"Scan the<br/>pushed digest"}}
+    scan -- clean --> sign["cosign keyless<br/>signature"]
+    scan -- "fixable high<br/>or critical" --> stop["Not signed"]
+  end
+  subgraph deploy["Deploy"]
+    direction LR
+    tf["terraform apply<br/>relay_image = digest"] --> host["secure-chat-deploy<br/>backup, migrate, recreate"]
+  end
+  every --> release --> deploy
 ```
 
 ## Technology stack
@@ -210,14 +261,15 @@ flowchart TB
 | Layer | Tools |
 |---|---|
 | Language | Python 3.12 (3.11 minimum) |
-| Relay service | FastAPI, Uvicorn, Pydantic v2, SQLAlchemy 2, SQLite (PostgreSQL-ready) |
+| Relay service | FastAPI, Uvicorn, Pydantic v2, SQLAlchemy 2, Alembic; PostgreSQL 17 in production, SQLite in development |
 | Client | argparse CLI, httpx, getpass |
 | Cryptography | pyca/cryptography 50 (X25519, Ed25519, HKDF-SHA256, HMAC-SHA256, AES-256-GCM), argon2-cffi (Argon2id) |
 | TLS lab | Python `ssl`, OpenSSL PKI script, TLS 1.3, mutual TLS |
-| Testing | pytest, FastAPI TestClient driving the real CLI code, real-process smoke run |
-| Security tooling | ruff, mypy, bandit, pip-audit |
-| Delivery | GitHub Actions, Docker, Makefile |
-| Planned | AWS, Terraform, Alembic, OpenSearch, Semgrep, CodeQL, cosign, Keycloak, MCP SDK, ML-KEM-768 |
+| Testing | pytest with coverage, FastAPI TestClient driving the real CLI code, the suite on PostgreSQL, a remote smoke test, a production-stack rehearsal |
+| Security tooling | ruff, mypy, bandit, pip-audit, CodeQL, Trivy (image and IaC), ShellCheck, actionlint, zizmor |
+| Delivery | Docker (Alpine, hash-locked wheels), Docker Compose, Caddy, GitHub Actions, GHCR, cosign, Dependabot |
+| Cloud | AWS (EC2 Graviton, VPC, IAM, KMS, S3, SSM, ECR, VPC flow logs, Budgets), Terraform, DuckDNS, Let's Encrypt |
+| Planned | OpenSearch, Sigma, Semgrep, ZAP, Keycloak, MCP SDK, ML-KEM-768 in the E2EE layer |
 
 ## Topics covered, and where to find them
 
@@ -232,3 +284,7 @@ flowchart TB
 | Data protection | Purge on delivery, TTLs, tombstones, content-free records | `api/retention.py` | `test_retention.py` |
 | Device lifecycle | Self and operator revocation, 410 semantics, reserved IDs | `api/revocation.py` | `test_revocation.py` |
 | Secure engineering | STRIDE, compromise table, ADRs, tests that fail on v1, CI gates | `docs/`, `.github/workflows/ci.yml` | the whole suite |
+| Production hardening | Fail-closed production settings, invite-only registration, request IDs, JSON audit logs, body limits, probes | `config.py`, `api/app.py`, `api/logs.py` | `test_config.py`, `test_hardening.py` |
+| Database operations | Alembic migrations, schema-drift test, least-privilege roles, verified backups, restore drill | `api/db.py`, `api/migrations/`, `deploy/` | `test_migrations.py`, `deploy/rehearse.sh` |
+| Cloud security | VPC, security groups, IAM least privilege, IMDSv2, KMS, SSM secrets, flow logs, no SSH | `deploy/terraform/` | Trivy IaC scan, `terraform validate` |
+| Supply chain | Hash-locked wheels, digest-pinned images, SHA-pinned actions, SBOM, provenance, scan-then-sign | `Dockerfile`, `.github/workflows/` | CI, release workflow |

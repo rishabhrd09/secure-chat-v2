@@ -1,6 +1,6 @@
 # Security claims and limitations
 
-Every claim below is backed by code and an automated test. Items marked **v2** were added in Phase 0. Each closes a gap the v1 documentation listed and has a test that failed on v1.
+Every claim below is backed by code and an automated test or check. Items marked **v2** were added in Phase 0; each closes a gap the v1 documentation listed and has a test that failed on v1. The [deployment claims](#deployment-claims-phase-1) were added in Phase 1.
 
 ## Claims supported by code and tests
 
@@ -26,9 +26,9 @@ Every claim below is backed by code and an automated test. Items marked **v2** w
 **Relay storage**
 - The relay stores ciphertext, never plaintext or client private keys.
 - **v2:** Ciphertext and session-init are purged when the recipient acknowledges a message (delivered or rejected).
-- **v2:** Undelivered ciphertext expires after a configurable TTL (`secure-chat-admin purge`).
+- **v2:** Undelivered ciphertext expires after a configurable TTL. The relay runs the purge itself every hour, and `secure-chat-admin purge` runs it on demand.
 - **v2:** Retries stay idempotent after the purge, using a SHA-256 envelope digest.
-- **v2:** A v1 database is refused at startup instead of failing later.
+- **v2:** The schema is managed by migrations that are tested against the models on SQLite and PostgreSQL. A v1 database is refused with guidance.
 
 **Local state (v2)**
 - The client state file (identity keys, token, chain keys, skipped keys) is encrypted with AES-256-GCM under an Argon2id-derived key (t=3, 64 MiB, p=4).
@@ -54,6 +54,31 @@ Every claim below is backed by code and an automated test. Items marked **v2** w
 
 **TLS lab:** requires a trusted private CA, a client certificate, a hostname match and TLS 1.3.
 
+## Deployment claims (Phase 1)
+
+Checked by `scripts/smoke_test.py` and `deploy/rehearse.sh` (locally and in CI on every push), and by `tests/test_config.py`, `tests/test_hardening.py`, `tests/test_migrations.py` and `tests/test_client_transport.py`.
+
+**Transport**
+- The edge accepts TLS 1.3 only, and TLS 1.2 handshakes fail. It prefers the hybrid post-quantum group X25519MLKEM768, which OpenSSL 3.5+ clients negotiate by default, and still serves classical clients with X25519.
+- HSTS (one year) and no-store, nosniff, frame-deny and CSP headers are sent. No `Server` header.
+- The client refuses to send credentials over plain HTTP, except to localhost.
+
+**Access**
+- A production relay will not start unless registration is invite-only, origins are HTTPS, the database is PostgreSQL and trusted proxies are explicit.
+- The invite token is checked in constant time before the request body is validated, rate-limited per IP, and every refusal is audited.
+- Only registered devices can read the key directory.
+
+**Isolation and least privilege**
+- The relay has no route to the internet, a read-only root filesystem, no Linux capabilities, a non-root user, and no access to the instance's AWS role.
+- The relay's database role can read and write rows but cannot create, alter, drop or truncate tables. Migrations run separately as the schema owner.
+- Secrets are generated on the instance and stored only in SSM (KMS-encrypted) and in files mounted into the containers that need them.
+
+**Operations**
+- No secret or bearer token appears in any container log. A gate searches every log for them.
+- Backups are verified before upload, and a restore drill brings back every row after all of them are deleted.
+- A rotated invite token takes effect on the next deploy, and the old one stops working.
+- Images are built only from hash-pinned wheels, pinned by digest, scanned before they are signed, and deployed by digest.
+
 ## Claims intentionally not made
 
 **Protocol**
@@ -62,7 +87,7 @@ Every claim below is backed by code and an automated test. Items marked **v2** w
 - **No full forward secrecy or post-compromise security.** The responder's static X25519 key takes part in every session, and there is no DH ratchet. Purging delivered ciphertext shortens the exposure window but is **not** forward secrecy: queued ciphertext and database backups can still be decrypted later with the responder's key.
 
 **Accounts and directory**
-- No authenticated user-account enrollment: the first registrant can claim an unused device ID. Revoked IDs, however, are reserved.
+- No authenticated user-account enrollment. A production relay requires the shared invite token, but among invitees the first registrant can claim an unused device ID. Revoked IDs are reserved.
 - No multi-device accounts, account recovery, or key transparency. Directory trust is trust-on-first-use plus safety numbers.
 
 **Endpoints and storage**
@@ -72,7 +97,9 @@ Every claim below is backed by code and an automated test. Items marked **v2** w
 
 **Network and operations**
 - No metadata anonymity: the relay sees device IDs, routing, timing, sizes, delivery status and rejection categories.
-- No distributed abuse prevention (the rate limiter is per process) or high-availability deployment.
+- No distributed abuse prevention (the rate limiter is per process) or high-availability deployment: the relay is one host in one region, with daily backups.
+- No central log retention or alerting yet (Phase 3).
+- The deployment trusts AWS, the DuckDNS login (whoever controls it can get certificates for the name), Let's Encrypt, and the base images' maintainers.
 
 ## Why AES-GCM is appropriate here
 
@@ -96,4 +123,4 @@ A production version should keep the service and product-security work but repla
 - recovery and device-change UX;
 - key transparency or a comparable directory-integrity mechanism;
 - independent protocol and security review;
-- production TLS, secrets management, logging controls, abuse controls, backups, incident response and a privacy review.
+- a privacy review, distributed abuse controls, high availability and central detection. TLS, secrets management, log hygiene, backups and an incident-response runbook are in place since Phase 1 ([DEPLOYMENT.md](DEPLOYMENT.md)).

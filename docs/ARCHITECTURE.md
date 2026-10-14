@@ -59,7 +59,7 @@ The schema uses three entities:
 - `encrypted_messages`: routing metadata and opaque protocol bytes until delivery, then a tombstone with disposition, digest and purge time;
 - `audit_events`: registration, queue, acknowledgement, and denied authorization events.
 
-SQLite makes the project easy to run. The SQLAlchemy layer accepts a PostgreSQL URL for a later deployment.
+Production uses PostgreSQL 17; SQLite keeps development and most tests simple, and the whole suite also runs on PostgreSQL. Alembic migrations own the schema ([ADR-014](adr/014-migrations-and-least-privilege-database-roles.md)): production runs them as a separate step under a role that owns the schema, and the relay connects as a role that can only read and write rows.
 
 ## Session establishment
 
@@ -115,8 +115,8 @@ A candidate receive state is computed first. It is committed only after AES-GCM 
 
 | Method | Endpoint | Purpose |
 |---|---|---|
-| `POST` | `/v1/devices/register` | register signed public bundle and receive device token |
-| `GET` | `/v1/devices/{id}/bundle` | retrieve public identity material |
+| `POST` | `/v1/devices/register` | register signed public bundle and receive device token; needs `X-Invite-Token` when the relay is invite-only (always in production) |
+| `GET` | `/v1/devices/{id}/bundle` | retrieve public identity material (needs a device token) |
 | `POST` | `/v1/messages` | queue one opaque envelope |
 | `GET` | `/v1/messages/inbox` | fetch unacknowledged envelopes for authenticated device |
 | `POST` | `/v1/messages/{id}/ack` | acknowledge an envelope addressed to that device, optionally as `rejected` with a reason; purges its content |
@@ -124,7 +124,7 @@ A candidate receive state is computed first. It is committed only after AES-GCM 
 | `POST` | `/v1/ws-ticket` | create a single-use real-time connection ticket |
 | `WSS` | `/v1/ws` | after a first-frame `{"type": "auth", "ticket": ...}`, receive `message_available` notifications |
 
-Bundle lookups and sends for a revoked device return `410 Gone`. Operator tasks (`purge`, `revoke-device`) run through `secure-chat-admin` against the database, not the API.
+Bundle lookups and sends for a revoked device return `410 Gone`. Operator tasks (`migrate`, `purge`, `revoke-device`) run through `secure-chat-admin` against the database, not the API. `GET /healthz` (liveness) and `GET /readyz` (database reachable) serve the container health checks. Every response carries an `X-Request-ID` and `Cache-Control: no-store`.
 
 ## Why TLS is still required
 
@@ -133,4 +133,4 @@ E2EE and TLS protect different boundaries:
 - E2EE keeps content hidden from the relay;
 - TLS authenticates the relay endpoint and protects registration tokens, public-bundle retrieval, routing metadata, and ciphertext against ordinary network manipulation.
 
-The main API should therefore be deployed behind a correctly configured HTTPS reverse proxy. The local development command is HTTP only because it binds to loopback.
+The deployment puts Caddy in front of the relay: TLS 1.3 only, X25519MLKEM768 (hybrid post-quantum) key exchange preferred, HSTS, and a body-size limit ([ADR-012](adr/012-single-host-aws-deployment.md), [DEPLOYMENT.md](DEPLOYMENT.md)). The client refuses to send credentials over plain HTTP except to localhost, where the development relay listens.

@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Bring this host to the release that Terraform wrote to S3: sync the stack
-# files, make sure the secrets exist, pull the images (pinned by digest),
-# migrate, start the relay, wait for DNS, then start Caddy.
+# files, make sure the secrets exist, pull the images (pinned by digest), back up
+# the database if one is running, migrate, start the relay, wait for DNS, then
+# start Caddy.
 #
 #   secure-chat-deploy                 full deploy (boot, and after `terraform apply`)
 #   secure-chat-deploy --install-only  sync files and install units, start nothing
@@ -87,6 +88,11 @@ main() {
   export SECRETS_SHA256
   registry_login
   compose pull --quiet
+  # A release may migrate the schema, and an older relay refuses a newer schema, so
+  # rolling back means restoring this backup (secure-chat-restore <name>).
+  if [ -n "$(compose ps --status running --quiet postgres 2>/dev/null)" ]; then
+    secure-chat-backup
+  fi
   compose up --detach --wait relay
   wait_for_dns
   compose up --detach --wait caddy

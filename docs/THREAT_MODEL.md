@@ -40,11 +40,11 @@
 
 ## What happens if each part is compromised
 
-This table summarises the state after Phase 0. "Planned" rows link to the [v2 roadmap](V2_ROADMAP.md).
+This table summarises the application after Phase 0, plus the transport row from Phase 1. The deployment's own components are in [Deployment (Phase 1)](#deployment-phase-1). "Planned" entries link to the [v2 roadmap](V2_ROADMAP.md).
 
 | If an attacker gets… | v1 | v2 now | Proven by | Still open (planned) |
 |---|---|---|---|---|
-| The network path (dev, plain HTTP) | Tokens and metadata visible | Same in dev; TLS is a deployment concern | — | Deployment phase: TLS 1.3 with hybrid post-quantum key exchange in front of the relay |
+| The network path | Tokens and metadata visible over plain HTTP | Deployed behind TLS 1.3 only, hybrid X25519MLKEM768 preferred, HSTS; the client refuses plain HTTP except to localhost | `scripts/smoke_test.py`, `test_client_transport.py` | The E2EE layer itself is not post-quantum yet (post-quantum phase) |
 | A log line containing a WebSocket URL | Usable single-use ticket | Tickets never appear in URLs | `test_websocket.py` | — |
 | The relay database | Every ciphertext ever sent, forever | Only undelivered ciphertext (≤ 30 days) plus content-free tombstones | `test_retention.py` | Responder forward secrecy via one-time prekeys (post-quantum phase) |
 | The database **and**, later, a responder's state file | All past sessions decryptable | Only still-queued messages and backups | `test_retention.py`, `test_state_encryption.py` | Same as above |
@@ -58,11 +58,11 @@ This table summarises the state after Phase 0. "Planned" rows link to the [v2 ro
 
 | Category | Example | Implemented control | Remaining risk |
 |---|---|---|---|
-| Spoofing | Submit as Alice using Charlie's token; claim an unused device ID | Sender must equal the authenticated device; bundle self-signature; revoked IDs reserved | A stolen token works until revoked; no account-backed enrollment, so unused IDs can be squatted |
+| Spoofing | Submit as Alice using Charlie's token; claim an unused device ID | Sender must equal the authenticated device; bundle self-signature; revoked IDs reserved; production registration needs the invite token | A stolen token works until revoked; anyone holding the shared invite can still squat unused IDs |
 | Tampering | Flip ciphertext or recipient ID; edit the local state file | AES-GCM with AAD; server validation; authenticated state-file header | Endpoint malware can alter plaintext before encryption |
 | Repudiation | Deny registration, ack or revocation | Audit events with actor, outcome and resource, including rejection reasons and revocations | The audit log is mutable and not a legal non-repudiation system |
 | Information disclosure | Read the database, a state file or logs | No plaintext or private keys on the server; content purged on ack; encrypted state; no tickets in URLs | Metadata remains visible; backups may retain purged rows |
-| Denial of service | Huge frame or ciphertext, counter gap, poison envelopes, silent sockets | Frame and ciphertext caps; rate limit; `MAX_SKIP`; quarantine; WebSocket auth timeout | The in-memory limiter is per process; no per-account quotas yet |
+| Denial of service | Huge frame or ciphertext, counter gap, poison envelopes, silent sockets, socket floods, slow readers | Frame, body and ciphertext caps (also at the edge); rate limits with a tighter registration limit; `MAX_SKIP`; quarantine; WebSocket auth timeout; five sockets per device; notification timeout | The in-memory limiter is per process; no per-account quotas; one host, no DDoS protection beyond AWS Shield Standard |
 | Elevation of privilege | BOLA on inbox or ack | Every operation binds to the authenticated device | No account or admin roles exist |
 
 ## Key-directory substitution
@@ -96,3 +96,41 @@ Malware can read plaintext, private keys, screen contents and future messages, a
 ## Abuse and privacy boundaries
 
 The relay can observe device IDs, sender and recipient routing, timestamps, approximate ciphertext size, IP addresses at the transport layer, delivery status and coarse rejection reasons. It can drop or delay envelopes; the client detects duplicates and replays. E2EE does not create anonymity or availability.
+
+## Deployment (Phase 1)
+
+The deployment ([DEPLOYMENT.md](DEPLOYMENT.md), ADRs [012](adr/012-single-host-aws-deployment.md) to [014](adr/014-migrations-and-least-privilege-database-roles.md)) adds new things to protect and new ways in.
+
+### New assets
+
+| Asset | Consequence of compromise |
+|---|---|
+| TLS private key (Caddy's data volume) | Impersonation of the relay to clients until the certificate expires (90 days) |
+| Invite token | Strangers can register devices; it does not grant access to existing devices |
+| Database passwords | Owner: schema changes. App: read and write rows, as the relay can |
+| Database backups in S3 | The same metadata and queued ciphertext as the live database, for 30 days |
+| AWS credentials of the operator | Full control of the deployment |
+| DuckDNS login | Control of the hostname, hence of certificates issued for it |
+| Image registry and CI | Ability to ship a malicious relay |
+
+### What happens if each part is compromised
+
+| If an attacker gets… | Impact | Controls | Verified by |
+|---|---|---|---|
+| Code execution in the relay container | Rows in the database: metadata, queued ciphertext, token hashes. No plaintext and no private keys exist there | Read-only root, no capabilities, non-root user, no route to the internet, no AWS credentials (IMDS hop limit 1), a database role that cannot change the schema | `rehearse.sh` isolation gate; smoke test |
+| SQL injection | As above, limited to rows | Parameterised SQLAlchemy queries; role without DDL; 5-second statement timeout | `rehearse.sh` privilege gate; CodeQL |
+| Root on the host | Everything the host holds: secrets, database, TLS key, logs. It can also tamper with the relay to log metadata | No SSH; Session Manager is authenticated and audited by AWS; daily security updates; backups the host can write but not delete | Terraform review; Trivy IaC scan |
+| The instance role (off the host) | Read the stack's config and its SSM parameters (plus other SSM parameters in the account); write backups | Least-privilege policy; KMS use only through S3 and SSM; reachable only from the host | `iam.tf` |
+| The backup bucket | Metadata and queued ciphertext from the last 30 days | Private bucket, TLS-only policy, KMS encryption, no public access, versioning | Trivy IaC scan |
+| The operator's AWS account | Everything, including the ability to replace the relay | MFA, no root use, a dedicated account, an optional budget alert | Out of band |
+| The DuckDNS login | Point the name elsewhere and get a valid certificate; clients then send bearer tokens there. E2EE still protects content, and safety numbers expose substituted keys | MFA on the login provider; certificate-transparency monitoring (recommended) | Out of band |
+| The image pipeline | A malicious relay can log metadata and serve substituted keys, but cannot decrypt messages | SHA-pinned actions, hash-locked dependencies, image scan before signing, keyless signatures with provenance and SBOM, deploy by digest | `ci.yml`, `release.yml` |
+| A Caddy or relay log | Request metadata | Neither logs bodies, tokens or invite headers; a gate fails the build if any secret appears in any log | `rehearse.sh` leak gate |
+
+### Residual risks accepted for now
+
+- **One host, one region.** There is no high availability. A restore takes about 30 minutes, and up to a day of data since the last backup can be lost.
+- **Account-wide SSM read.** The AWS-managed Session Manager policy lets the instance read any parameter in the account, so the stack needs a dedicated account.
+- **Open egress destinations.** Outbound traffic is limited to ports 80 and 443, but not to specific hosts (recorded in `network.tf`).
+- **Shared invite token.** There is no per-user enrollment until the identity phase.
+- **No central log retention or alerting yet.** That is Phase 3.

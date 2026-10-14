@@ -6,7 +6,20 @@ An end-to-end-encrypted messaging relay and client in Python, built and secured 
 
 ## Status
 
-**Phase 0 of the [v2 roadmap](docs/V2_ROADMAP.md) is complete.** The five gaps v1 documented are fixed. Each fix has a test that failed on v1 and passes now, plus an architecture decision record (ADR). CI runs ruff, mypy, pytest, bandit and pip-audit; all pass, with no known vulnerable dependencies.
+**Phase 1 of the [v2 roadmap](docs/V2_ROADMAP.md) is built and rehearsed:** the relay is production-hardened and has a complete AWS deployment (Terraform, Caddy, PostgreSQL), a CI pipeline that rehearses that stack on every push, and a runbook. The first live deploy needs only an AWS account and a DuckDNS name: follow [`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md).
+
+| Phase 1 control | Evidence |
+|---|---|
+| TLS 1.3 only, hybrid post-quantum key exchange (X25519MLKEM768) preferred, HSTS | `scripts/smoke_test.py`; `openssl s_client` in the [lab](docs/HANDS_ON_LAB.md) |
+| The relay refuses unsafe production settings at startup | `tests/test_config.py`; CI image job |
+| Invite-only registration; only members can read the key directory | `tests/test_hardening.py`, [ADR-013](docs/adr/013-invite-only-registration.md) |
+| Alembic migrations, and a relay database role that cannot change the schema | `tests/test_migrations.py` (SQLite and PostgreSQL), rehearsal gate, [ADR-014](docs/adr/014-migrations-and-least-privilege-database-roles.md) |
+| The relay has no route to the internet, a read-only root and no capabilities; no SSH on the host | Rehearsal gate, `deploy/terraform/`, [ADR-012](docs/adr/012-single-host-aws-deployment.md) |
+| No secret or bearer token in any log | Rehearsal gate (it caught Caddy logging the invite header) |
+| Verified backups, and a restore drill | `deploy/rehearse.sh` |
+| Hash-locked, digest-pinned, scanned and signed images; SHA-pinned actions | `.github/workflows/` |
+
+**Phase 0 is complete.** The five gaps v1 documented are fixed. Each fix has a test that failed on v1 and passes now, plus an architecture decision record (ADR). CI runs ruff, mypy, pytest, bandit and pip-audit; all pass, with no known vulnerable dependencies.
 
 | v1 gap | v2 behaviour | Evidence |
 |---|---|---|
@@ -19,16 +32,14 @@ An end-to-end-encrypted messaging relay and client in Python, built and secured 
 ## Architecture
 
 ```text
-Alice CLI                          FastAPI relay                          Bob CLI
-─────────                          ─────────────                          ───────
-encrypted state file               public device bundles                 encrypted state file
-(Argon2id → AES-256-GCM)           opaque envelopes until acked           quarantine for bad input
-session + ratchet state            tombstones for idempotency             session + ratchet state
+Alice CLI                          Caddy → FastAPI relay                  Bob CLI
+─────────                          ─────────────────────                  ───────
+encrypted state file               TLS 1.3, hybrid PQ key exchange        encrypted state file
+(Argon2id → AES-256-GCM)           invite-only, members-only directory    quarantine for bad input
+session + ratchet state            opaque envelopes until acked           session + ratchet state
 plaintext → AES-GCM ciphertext ──► authorization + queue ───────────────► ciphertext → plaintext
                                    purge on ack / TTL; revocation
-                                   SQLite by default, PostgreSQL-ready
-
-           HTTPS/WSS is still required around every client↔relay connection.
+                                   PostgreSQL (SQLite in development)
 ```
 
 The relay is trusted for routing and authorization, never for plaintext. The optional TLS lab is kept separate: STARTTLS is useful for teaching downgrade attacks, but it is not the architecture of the main service.
@@ -40,10 +51,14 @@ Python 3.11 or newer is required.
 ```bash
 python -m venv .venv
 source .venv/bin/activate           # Windows: .venv\Scripts\activate
-python -m pip install -e ".[dev]"
+python -m pip install -e ".[dev,postgres]"
 pytest
 python scripts/demo_in_process.py   # self-contained Alice/Bob demo
+make test-postgres                  # the same suite on PostgreSQL 17 (Docker)
+./deploy/rehearse.sh                # the production stack locally: TLS, smoke test, restore drill
 ```
+
+To learn the system by testing and attacking it, work through the [hands-on lab](docs/HANDS_ON_LAB.md).
 
 ## Using the CLI
 
@@ -53,7 +68,7 @@ Start the relay (API docs at `http://127.0.0.1:8000/docs`):
 secure-chat-api
 ```
 
-Each device's state file is encrypted. The CLI asks for a passphrase (at least 12 characters), or reads `SECURE_CHAT_PASSPHRASE` for scripts and demos. Create and register two devices:
+Each device's state file is encrypted. The CLI asks for a passphrase (at least 12 characters), or reads `SECURE_CHAT_PASSPHRASE` for scripts and demos. If the relay is invite-only (every production relay is), `register` reads `SECURE_CHAT_INVITE_TOKEN` or asks for the token. The client refuses to send credentials over plain HTTP, except to localhost. Create and register two devices:
 
 ```bash
 secure-chat-client --state alice.json init alice-laptop
@@ -99,11 +114,16 @@ secure-chat-client --state old.json migrate-state
 These run against the relay database (`SECURE_CHAT_DATABASE_URL`):
 
 ```bash
+secure-chat-admin migrate                                  # create or upgrade the schema (Alembic)
 secure-chat-admin purge                                    # expire undelivered ciphertext (30 d), drop old tombstones (90 d)
 secure-chat-admin revoke-device bob-laptop --reason lost   # cut off a device its owner no longer holds
 ```
 
-The v2 relay refuses to start on a v1 database, because the schema changed and there are no migrations yet. Back up the database and recreate it. Alembic migrations arrive with the deployment phase.
+The relay also runs the purge itself every hour. In development it migrates on startup. In production `migrate` runs as a separate step under a role that owns the schema, while the relay only checks the revision. A v2.0.0a0 database is adopted as-is; a v1 database is refused.
+
+## Deploying
+
+[`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md) takes the relay to `https://yourname.duckdns.org` on AWS in seven steps, at about US$20 a month. It covers costs, the runbook (deploy, rotate, revoke, backup and restore, incident response) and teardown. Rehearse the whole stack locally first with `./deploy/rehearse.sh`.
 
 ## Optional TLS 1.3 / mTLS lab
 
@@ -179,6 +199,19 @@ The client validates Bob's SAN, both sides require certificates from the private
 - the ID cannot be reclaimed;
 - client handling of revoked peers.
 
+**Production hardening (Phase 1)**
+- unsafe production settings refused at startup; secrets read from files and kept out of `repr`;
+- invite-only registration, checked before body validation, rate-limited and audited;
+- a members-only key directory;
+- request IDs, JSON access and audit logs without secrets; body limits for declared and chunked bodies;
+- bounded in-memory state (rate-limit windows, sockets per device, slow readers);
+- migrations diffed against the models on SQLite and PostgreSQL;
+- the client refuses plain HTTP to remote hosts.
+
+**Deployed stack (`deploy/rehearse.sh`, in CI)**
+- 24 smoke checks through Caddy: TLS, headers, invite-only, WSS, BOLA, spoofing, the E2EE round trip, revocation;
+- isolation and database least privilege; backup and restore drill; no secrets in any log.
+
 **TLS lab**
 - TCP framing, TLS 1.3 mutual authentication, hostname validation, strict downgrade abort.
 
@@ -187,28 +220,38 @@ The client validates Bob's SAN, both sides require certificates from the private
 ```text
 src/secure_chat_foundation/
 ├── api/              FastAPI relay: routes, models, auth, rate limiting, WSS tickets,
-│                     retention (purge), revocation, operator CLI (secure-chat-admin)
+│   │                 retention (purge), revocation, audit, JSON logs,
+│   │                 operator CLI (secure-chat-admin)
+│   └── migrations/   Alembic schema migrations
 ├── client/           CLI, relay client, encrypted state file, quarantine
 ├── crypto/           identity, HKDF, symmetric ratchet, AES-GCM sessions
 ├── tls_lab/          optional TCP framing + TLS 1.3/mTLS learning lab
+├── config.py         settings, secrets from files, production safety checks
 └── dispositions.py   delivery/rejection vocabulary shared by relay and client
 
 tests/                attack and behaviour tests (in-process relay + real CLI code)
-scripts/              deterministic portfolio demo
-docs/                 threat model, claims, roadmap, ADRs 001–011
-.github/workflows/     tests and security-oriented CI
+scripts/              portfolio demo; smoke test against a live relay
+deploy/               Compose stack, Caddyfile, host scripts, systemd units,
+│                     local rehearsal (rehearse.sh)
+└── terraform/        AWS: VPC, EC2, IAM, KMS, S3, SSM, ECR
+requirements/         hash-pinned lock files for the container image
+docs/                 deployment guide, hands-on lab, threat model, claims,
+                      roadmap, diagrams, ADRs 001–014
+.github/              CI, release (sign + SBOM), CodeQL, Dependabot
 ```
 
 ## Documentation order
 
-1. [`docs/DIAGRAMS.md`](docs/DIAGRAMS.md): the whole system in nine diagrams
-2. [`docs/V2_ROADMAP.md`](docs/V2_ROADMAP.md): plan and Phase 0 evidence
-3. [`docs/THREAT_MODEL.md`](docs/THREAT_MODEL.md): including the "what if X is compromised" table
-4. [`docs/SECURITY_CLAIMS_AND_LIMITATIONS.md`](docs/SECURITY_CLAIMS_AND_LIMITATIONS.md)
-5. [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)
-6. [`docs/adr/`](docs/adr/): decisions 001–011, including [ADR-011](docs/adr/011-thesis-anonymous-credential-lessons.md) on the M.Tech thesis
-7. [`docs/LEGACY_AUDIT.md`](docs/LEGACY_AUDIT.md) and [`REFACTOR_SUMMARY.md`](REFACTOR_SUMMARY.md): how v1 came from the 2022 college project
-8. [`CHANGELOG.md`](CHANGELOG.md)
+1. [`docs/DIAGRAMS.md`](docs/DIAGRAMS.md): the whole system in eleven diagrams
+2. [`docs/HANDS_ON_LAB.md`](docs/HANDS_ON_LAB.md): understand, test and attack it yourself
+3. [`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md): deploy to AWS, and the operations runbook
+4. [`docs/V2_ROADMAP.md`](docs/V2_ROADMAP.md): plan, plus Phase 0 and Phase 1 evidence
+5. [`docs/THREAT_MODEL.md`](docs/THREAT_MODEL.md): including the "what if X is compromised" tables for the application and the deployment
+6. [`docs/SECURITY_CLAIMS_AND_LIMITATIONS.md`](docs/SECURITY_CLAIMS_AND_LIMITATIONS.md)
+7. [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)
+8. [`docs/adr/`](docs/adr/): decisions 001–014, including [ADR-011](docs/adr/011-thesis-anonymous-credential-lessons.md) on the M.Tech thesis and ADRs 012–014 on the deployment
+9. [`docs/LEGACY_AUDIT.md`](docs/LEGACY_AUDIT.md) and [`REFACTOR_SUMMARY.md`](REFACTOR_SUMMARY.md): how v1 came from the 2022 college project
+10. [`CHANGELOG.md`](CHANGELOG.md)
 
 ## License
 

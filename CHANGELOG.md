@@ -1,5 +1,29 @@
 # Changelog
 
+## 2.0.0a1, Phase 1 (unreleased)
+
+### Fixed
+- **The relay could not serve from a container:** `secure-chat-api` was hard-wired to 127.0.0.1:8000. Host and port are now settings, and uvicorn trusts `X-Forwarded-For` only from configured proxies, so rate limits key on the real client IP.
+- **Caddy logged the invite token** (custom headers are not redacted by default). Found by the rehearsal's leak gate; the access log now drops the header.
+- Rate-limit windows were never forgotten; a client could hold unlimited WebSockets; a recipient that stopped reading could stall senders.
+
+### Added
+- **Production mode** (`SECURE_CHAT_ENV=production`) refuses to start with SQLite, non-HTTPS or loopback origins, no invite token, or `*` as a trusted proxy.
+- **Invite-only registration** (`SECURE_CHAT_INVITE_TOKEN`, `X-Invite-Token`), checked before body validation, with its own rate limit and an audit event for every refusal. (ADR-013)
+- **Alembic migrations** with a v2 baseline; `secure-chat-admin migrate`; v2.0.0a0 databases are adopted. Production migrates as a separate step under an owner role, and the relay uses a role without DDL. (ADR-014)
+- `/readyz`, JSON logs with request IDs, audit events mirrored to the log, no-store and nosniff headers, a request-body limit, and an hourly in-process retention purge.
+- Secrets can be read from files (`*_FILE`); `repr(Settings)` hides them.
+- The deployment: a hardened Alpine image built from hash-pinned wheels; a Compose stack (Caddy with TLS 1.3 and hybrid post-quantum key exchange, the relay, PostgreSQL 17) with internal networks and read-only containers; host scripts for deploy, secrets, backup, restore and operator commands; systemd units; Terraform for AWS. (ADR-012)
+- `scripts/smoke_test.py` (24 checks against a live relay) and `deploy/rehearse.sh` (the production stack locally, with isolation, restore and leak gates).
+- CI: the tests on PostgreSQL, coverage, image and IaC scans, the rehearsal, Terraform and ShellCheck. A release workflow that scans, then signs, with SBOM and provenance. CodeQL. Dependabot with a cooldown. Every action is SHA-pinned.
+- `docs/DEPLOYMENT.md`, `docs/HANDS_ON_LAB.md`, ADRs 012–014, deployment sections in the threat model and claims.
+
+### Changed
+- **Bundle lookups need a device token** (only members can read the key directory).
+- The client refuses to send credentials over plain HTTP except to localhost, and asks for the invite token when the relay requires one.
+- Constraint names follow a naming convention, so migrations can refer to them on every database.
+- uvicorn is installed without the reload watcher and the `.env` and YAML loaders.
+
 ## 2.0.0a0, Phase 0 (unreleased)
 
 ### Security fixes

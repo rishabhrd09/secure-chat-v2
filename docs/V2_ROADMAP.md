@@ -7,8 +7,8 @@
 | Phase | Weeks | Scope | Status |
 |---|---|---|---|
 | **0. Fix and publish** | 1 | The five documented gaps: poison-message DoS, plaintext state file, WebSocket ticket in the URL, ciphertext kept forever, revocation not wired. Plus CI green and patched `cryptography` | **Done**, except publishing the repo |
-| 1. Deploy for real | 2–3 | AWS via Terraform; GitHub Actions deploys through OIDC (no stored keys); KMS for server secrets; least-privilege IAM; Postgres with migrations (Alembic); TLS 1.3 with hybrid post-quantum key exchange in front of the relay | Next |
-| 2. Automation and signing | 4–5 | Custom Semgrep rules for this codebase's crypto invariants; CodeQL; secret, dependency and IaC scanning; ZAP against staging; SHA-pinned actions; signed images with an SBOM and provenance; a written vulnerability-triage log | Planned |
+| **1. Deploy for real** | 2–3 | AWS via Terraform; GitHub Actions deploys through OIDC (no stored keys); KMS for server secrets; least-privilege IAM; Postgres with migrations (Alembic); TLS 1.3 with hybrid post-quantum key exchange in front of the relay | **Built and rehearsed** (locally and in CI). The first AWS deploy is next. Deploying from GitHub Actions through OIDC is not built yet: it needs the repository on GitHub |
+| 2. Automation and signing | 4–5 | Custom Semgrep rules for this codebase's crypto invariants; CodeQL; secret, dependency and IaC scanning; ZAP against staging; SHA-pinned actions; signed images with an SBOM and provenance; a written vulnerability-triage log | **Partly done early:** CodeQL, SHA-pinned actions, Dependabot with a cooldown, dependency, image and IaC scanning, signed images with SBOM and provenance. Remaining: Semgrep rules, secret scanning, ZAP, the triage log |
 | 3. Detection and response | 6–7 | Structured security events (rejection reasons, revocations, auth failures) into OpenSearch; Sigma rules, each tested by replaying the attack; runbooks; one tabletop exercise | Planned |
 | 4. AI agent layer | 8–10 | A local MCP server so an assistant can read and draft messages with user-scoped permissions, a client allowlist, approval before sending, the Rule of Two, pinned tool definitions and a usage log; plus an alert-triage agent with read-only tools, approval-gated actions and an evaluation set | Planned |
 | 5. Identity and API | 11–12 | Accounts through an OIDC provider; device-bound tokens (DPoP); passkey re-authentication to add a device; authorization tests generated from the OpenAPI spec; OPA policies | Planned |
@@ -24,6 +24,21 @@
 | WebSocket ticket in the URL query string | Ticket only in the first frame, with an auth timeout | `tests/test_websocket.py` | [009](adr/009-websocket-ticket-in-first-frame.md) |
 | Ciphertext and session-init kept forever | Purge on ack; TTL purge job; digest-based idempotency; schema guard | `tests/test_retention.py` | [006](adr/006-purge-ciphertext-after-delivery.md) |
 | `revoked` column never set | Self and operator revocation; 410 for peers; purge; reserved IDs; client handling | `tests/test_revocation.py` | [010](adr/010-device-revocation.md) |
+
+## Phase 1 evidence
+
+| Control | How it is built | How it is checked | ADR |
+|---|---|---|---|
+| TLS 1.3 only, hybrid post-quantum key exchange preferred, HSTS | Caddy with Let's Encrypt; `curves x25519mlkem768 x25519 secp256r1` | Smoke test (TLS 1.2 refused); `openssl s_client` shows X25519MLKEM768 | [012](adr/012-single-host-aws-deployment.md) |
+| The relay refuses unsafe production settings | `Settings.production_problems()` at startup | `tests/test_config.py`; the image exits with code 2 in CI | [012](adr/012-single-host-aws-deployment.md) |
+| Invite-only registration, members-only key directory | Pre-validation dependency, constant-time digest compare, its own rate limit, audit | `tests/test_hardening.py`, `tests/test_client_transport.py`, smoke test | [013](adr/013-invite-only-registration.md) |
+| Migrations; least-privilege database roles | Alembic baseline; one-shot migrate as owner; relay role with rows only | `tests/test_migrations.py` (SQLite and Postgres); rehearsal privilege gate | [014](adr/014-migrations-and-least-privilege-database-roles.md) |
+| Container isolation | Internal networks, read-only root, no capabilities, non-root, IMDS hop limit 1 | Rehearsal isolation gate; CI image job | [012](adr/012-single-host-aws-deployment.md) |
+| Secrets never pass through state, user-data or CI | Generated on the instance into SSM (KMS); Compose file secrets; rotation recreates the relay | Rotation rehearsed (old token 403, new 201) | [012](adr/012-single-host-aws-deployment.md) |
+| No secrets in logs | Relay logs no headers or bodies; Caddy drops `X-Invite-Token` | Rehearsal leak gate (it found the Caddy leak) | [013](adr/013-invite-only-registration.md) |
+| Backups that restore | Nightly verified `pg_dump` to S3, plus one before every deploy | Rehearsal restore drill | [014](adr/014-migrations-and-least-privilege-database-roles.md) |
+| Least-privilege cloud | VPC with 80/443 only, no SSH, scoped instance role, one KMS key, flow logs | `terraform validate`; Trivy IaC scan (two recorded acceptances) | [012](adr/012-single-host-aws-deployment.md) |
+| Supply chain | Hash-locked wheels, digest-pinned base images, SHA-pinned actions, scan-then-sign | CI and the release workflow; actionlint and zizmor clean | — |
 
 ## Skills each phase shows
 
