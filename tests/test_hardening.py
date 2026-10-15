@@ -192,8 +192,14 @@ def test_oversized_bodies_are_refused_with_or_without_content_length(make_settin
             content=iter([b"{" + b" " * 700, b" " * 700 + b"}"]),
             headers={"content-type": "application/json"},
         )
+        malformed = client.post(
+            "/v1/devices/register",
+            content=b"{}",
+            headers={"content-type": "application/json", "content-length": "2x"},
+        )
     assert declared.status_code == 413
     assert chunked.status_code == 413
+    assert (malformed.status_code, malformed.json()) == (400, {"detail": "invalid Content-Length"})
 
 
 def test_uvicorn_runs_with_hardened_options():

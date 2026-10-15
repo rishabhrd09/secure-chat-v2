@@ -79,83 +79,116 @@ def build_parser() -> argparse.ArgumentParser:
 
     init_parser = subparsers.add_parser("init", help="create a local device identity")
     init_parser.add_argument("device_id")
+    init_parser.set_defaults(run=_run_init)
 
     register_parser = subparsers.add_parser("register", help="register public keys")
     register_parser.add_argument("--server", required=True)
+    register_parser.set_defaults(run=_run_register)
 
     fingerprint_parser = subparsers.add_parser(
         "fingerprint", help="pin/fetch a peer and print the safety number"
     )
     fingerprint_parser.add_argument("peer_device_id")
     fingerprint_parser.add_argument("--accept-key-change", action="store_true")
+    fingerprint_parser.set_defaults(run=_run_fingerprint)
 
     send_parser = subparsers.add_parser("send", help="encrypt and queue one message")
     send_parser.add_argument("peer_device_id")
     send_parser.add_argument("message")
     send_parser.add_argument("--accept-key-change", action="store_true")
+    send_parser.set_defaults(run=_run_send)
 
-    subparsers.add_parser("migrate-state", help="encrypt an unencrypted v1 state file in place")
-    subparsers.add_parser("sync", help="download, decrypt, display, and acknowledge messages")
-    subparsers.add_parser("quarantine", help="list rejected messages (no content is kept)")
+    subparsers.add_parser(
+        "migrate-state", help="encrypt an unencrypted v1 state file in place"
+    ).set_defaults(run=_run_migrate_state)
+    subparsers.add_parser(
+        "sync", help="download, decrypt, display, and acknowledge messages"
+    ).set_defaults(run=_run_sync)
+    subparsers.add_parser(
+        "quarantine", help="list rejected messages (no content is kept)"
+    ).set_defaults(run=_run_quarantine)
     revoke_parser = subparsers.add_parser(
         "revoke", help="permanently revoke this device (for example before disposal)"
     )
     revoke_parser.add_argument("--reason", choices=("retired", "compromised"), default="retired")
     revoke_parser.add_argument("--yes", action="store_true", help="confirm the revocation")
-    subparsers.add_parser("status", help="show non-secret local state summary")
+    revoke_parser.set_defaults(run=_run_revoke)
+    subparsers.add_parser("status", help="show non-secret local state summary").set_defaults(
+        run=_run_status
+    )
     return parser
 
 
 def main(argv: list[str] | None = None) -> None:
-    parser = build_parser()
-    args = parser.parse_args(argv)
+    args = build_parser().parse_args(argv)
     try:
-        if args.command == "init":
-            store = StateFile(args.state, read_passphrase(confirm=True))
-            state = store.create(args.device_id)
-            print(f"created device {state.identity.device_id!r} in {args.state}")
-            print("private keys are encrypted with your passphrase; do not commit this file")
-            return
-        if args.command == "migrate-state":
-            migrated = migrate_plaintext_state(args.state, read_passphrase(confirm=True))
-            print(f"encrypted state for {migrated.identity.device_id!r} in {args.state}")
-            print(
-                "the old plaintext may survive in backups or filesystem snapshots; "
-                "treat this device's keys and token as possibly exposed"
-            )
-            return
-
-        store = StateFile(args.state, read_passphrase(confirm=False))
-        state = store.load()
-        if args.command == "register":
-            register_interactively(state, store, args.server)
-        elif args.command == "fingerprint":
-            peer = fetch_and_pin(
-                state,
-                args.peer_device_id,
-                accept_key_change=args.accept_key_change,
-            )
-            store.save(state)
-            print_safety_number(state, peer)
-        elif args.command == "send":
-            send_message(
-                state,
-                store,
-                args.peer_device_id,
-                args.message,
-                accept_key_change=args.accept_key_change,
-            )
-        elif args.command == "sync":
-            sync_messages(state, store)
-        elif args.command == "quarantine":
-            show_quarantine(state)
-        elif args.command == "revoke":
-            revoke_device(state, store, reason=args.reason, confirmed=args.yes)
-        elif args.command == "status":
-            show_status(state)
+        args.run(args)
     except (FileNotFoundError, FileExistsError, ValueError, RuntimeError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         raise SystemExit(1) from exc
+
+
+# One handler per command, wired in build_parser.
+
+
+def _run_init(args: argparse.Namespace) -> None:
+    store = StateFile(args.state, read_passphrase(confirm=True))
+    state = store.create(args.device_id)
+    print(f"created device {state.identity.device_id!r} in {args.state}")
+    print("private keys are encrypted with your passphrase; do not commit this file")
+
+
+def _run_migrate_state(args: argparse.Namespace) -> None:
+    migrated = migrate_plaintext_state(args.state, read_passphrase(confirm=True))
+    print(f"encrypted state for {migrated.identity.device_id!r} in {args.state}")
+    print(
+        "the old plaintext may survive in backups or filesystem snapshots; "
+        "treat this device's keys and token as possibly exposed"
+    )
+
+
+def _open_state(args: argparse.Namespace) -> tuple[LocalState, StateFile]:
+    store = StateFile(args.state, read_passphrase(confirm=False))
+    return store.load(), store
+
+
+def _run_register(args: argparse.Namespace) -> None:
+    state, store = _open_state(args)
+    register_interactively(state, store, args.server)
+
+
+def _run_fingerprint(args: argparse.Namespace) -> None:
+    state, store = _open_state(args)
+    peer = fetch_and_pin(state, args.peer_device_id, accept_key_change=args.accept_key_change)
+    store.save(state)
+    print_safety_number(state, peer)
+
+
+def _run_send(args: argparse.Namespace) -> None:
+    state, store = _open_state(args)
+    send_message(
+        state, store, args.peer_device_id, args.message, accept_key_change=args.accept_key_change
+    )
+
+
+def _run_sync(args: argparse.Namespace) -> None:
+    state, store = _open_state(args)
+    sync_messages(state, store)
+
+
+def _run_quarantine(args: argparse.Namespace) -> None:
+    state, _store = _open_state(args)
+    show_quarantine(state)
+
+
+def _run_revoke(args: argparse.Namespace) -> None:
+    state, store = _open_state(args)
+    revoke_device(state, store, reason=args.reason, confirmed=args.yes)
+
+
+def _run_status(args: argparse.Namespace) -> None:
+    state, _store = _open_state(args)
+    show_status(state)
 
 
 def register(
@@ -390,14 +423,7 @@ def _process_inbox_message(
         return
 
     sender = envelope.sender_device_id
-    if sender not in peers:
-        try:
-            peers[sender] = fetch_and_pin(state, sender, http=http)
-        except PeerKeyChanged:
-            peers[sender] = "held"
-        except PeerRevoked:
-            peers[sender] = "revoked"
-    peer = peers[sender]
+    peer = _peer_status(state, sender, peers, http)
     if isinstance(peer, str):
         if peer == "held":
             report.held.append((server_message_id, sender))
@@ -406,6 +432,47 @@ def _process_inbox_message(
             _quarantine(state, store, client, raw, server_message_id, "sender_revoked", report)
         return
 
+    try:
+        session, plaintext, is_new_session = _open(state, peer, envelope)
+    except _Rejected as rejected:
+        _quarantine(state, store, client, raw, server_message_id, rejected.reason, report)
+        return
+    if is_new_session:
+        # Commit-after-verify also covers session creation (see ADR-005, ADR-007).
+        state.sessions[session.session_id] = session
+        state.active_session_by_peer[peer.device_id] = session.session_id
+    state.remember_processed(message_key)
+    # Save the ratchet advancement before acknowledging removal from the relay.
+    store.save(state)
+    text = plaintext.decode("utf-8", errors="replace")
+    print(f"<{sender}> {text}")
+    report.delivered.append((sender, text))
+    client.ack(server_message_id)
+
+
+def _peer_status(
+    state: LocalState, sender: str, peers: dict[str, PeerStatus], http: httpx.Client | None
+) -> PeerStatus:
+    """The sender's pinned bundle, or why its messages are not shown; looked up once per sync."""
+    if sender not in peers:
+        try:
+            peers[sender] = fetch_and_pin(state, sender, http=http)
+        except PeerKeyChanged:
+            peers[sender] = "held"
+        except PeerRevoked:
+            peers[sender] = "revoked"
+    return peers[sender]
+
+
+def _open(
+    state: LocalState, peer: PublicBundle, envelope: EncryptedEnvelope
+) -> tuple[SessionState, bytes, bool]:
+    """Decrypt an envelope, accepting the session it starts if it carries a session_init.
+
+    Returns the session, the plaintext and whether the session is new. Nothing is
+    stored here: the caller keeps a new session only once its message verified.
+    Raises _Rejected with the content-free reason to report.
+    """
     session = state.sessions.get(envelope.session_id)
     is_new_session = session is None
     try:
@@ -416,33 +483,25 @@ def _process_inbox_message(
                 session = SessionState.accept(state.identity, peer, envelope.session_init)
             except SessionError as exc:
                 raise _Rejected("invalid_session_init") from exc
-        plaintext = session.decrypt(envelope)
-    except _Rejected as rejected:
-        reason: RejectReason = rejected.reason
-    except AuthenticationFailed:
-        reason = "authentication_failed"
-    except EnvelopeMismatch:
-        reason = "envelope_mismatch"
-    except ReplayDetected:
-        reason = "replay"
-    except SkipLimitExceeded:
-        reason = "skip_limit"
-    except (RatchetError, SessionError, EncodingError, ValueError):
-        reason = "malformed"
-    else:
-        if is_new_session:
-            # Commit-after-verify also covers session creation (see ADR-005, ADR-007).
-            state.sessions[session.session_id] = session
-            state.active_session_by_peer[peer.device_id] = session.session_id
-        state.remember_processed(message_key)
-        # Save the ratchet advancement before acknowledging removal from the relay.
-        store.save(state)
-        text = plaintext.decode("utf-8", errors="replace")
-        print(f"<{sender}> {text}")
-        report.delivered.append((sender, text))
-        client.ack(server_message_id)
-        return
-    _quarantine(state, store, client, raw, server_message_id, reason, report)
+        return session, session.decrypt(envelope), is_new_session
+    except (RatchetError, SessionError, EncodingError, ValueError) as exc:
+        raise _Rejected(_failure_reason(exc)) from exc
+
+
+# How each way a message can fail to open is reported, most specific first; any
+# other failure is "malformed".
+_FAILURE_REASONS: tuple[tuple[type[Exception], RejectReason], ...] = (
+    (AuthenticationFailed, "authentication_failed"),
+    (EnvelopeMismatch, "envelope_mismatch"),
+    (ReplayDetected, "replay"),
+    (SkipLimitExceeded, "skip_limit"),
+)
+
+
+def _failure_reason(failure: Exception) -> RejectReason:
+    return next(
+        (reason for kind, reason in _FAILURE_REASONS if isinstance(failure, kind)), "malformed"
+    )
 
 
 def _quarantine(

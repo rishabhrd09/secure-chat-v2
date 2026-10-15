@@ -87,47 +87,63 @@ class BodySizeLimit:
         if scope["type"] != "http":
             await self.app(scope, receive, send)
             return
-        for name, value in scope["headers"]:
-            if name == b"content-length":
-                if not value.isdigit():
-                    await _error_response(scope, receive, send, 400, "invalid Content-Length")
-                    return
-                if int(value) > self.max_bytes:
-                    await _error_response(scope, receive, send, 413, "request body too large")
-                    return
-        # Chunked bodies have no Content-Length: count the bytes as they arrive. Past
-        # the limit the app is told the client left, and its answer is replaced by 413.
-        received = 0
-        too_large = False
-        response_started = False
-
-        async def limited_receive() -> Message:
-            nonlocal received, too_large
-            if too_large:
-                return {"type": "http.disconnect"}
-            message = await receive()
-            if message["type"] == "http.request":
-                received += len(message.get("body", b""))
-                if received > self.max_bytes:
-                    too_large = True
-                    return {"type": "http.disconnect"}
-            return message
-
-        async def guarded_send(message: Message) -> None:
-            nonlocal response_started
-            if too_large and not response_started:
-                return
-            if message["type"] == "http.response.start":
-                response_started = True
-            await send(message)
-
+        refusal = _declared_length_refusal(scope, self.max_bytes)
+        if refusal is not None:
+            await _error_response(scope, receive, send, *refusal)
+            return
+        body = _CountedBody(receive, send, self.max_bytes)
         try:
-            await self.app(scope, limited_receive, guarded_send)
+            await self.app(scope, body.receive, body.send)
         except Exception:
-            if not too_large:
+            if not body.too_large:
                 raise
-        if too_large and not response_started:
+        if body.too_large and not body.response_started:
             await _error_response(scope, receive, send, 413, "request body too large")
+
+
+def _declared_length_refusal(scope: Scope, max_bytes: int) -> tuple[int, str] | None:
+    """The status and reason to refuse a declared Content-Length with, if any."""
+    for name, value in scope["headers"]:
+        if name == b"content-length":
+            if not value.isdigit():
+                return 400, "invalid Content-Length"
+            if int(value) > max_bytes:
+                return 413, "request body too large"
+    return None
+
+
+class _CountedBody:
+    """Counts a body as it arrives, for chunked bodies that declare no length.
+
+    Past the limit the application is told the client left, and its answer is
+    dropped, so the middleware can send 413 instead.
+    """
+
+    def __init__(self, receive: Receive, send: Send, max_bytes: int) -> None:
+        self._receive = receive
+        self._send = send
+        self._max_bytes = max_bytes
+        self._received = 0
+        self.too_large = False
+        self.response_started = False
+
+    async def receive(self) -> Message:
+        if self.too_large:
+            return {"type": "http.disconnect"}
+        message = await self._receive()
+        if message["type"] == "http.request":
+            self._received += len(message.get("body", b""))
+            if self._received > self._max_bytes:
+                self.too_large = True
+                return {"type": "http.disconnect"}
+        return message
+
+    async def send(self, message: Message) -> None:
+        if self.too_large and not self.response_started:
+            return
+        if message["type"] == "http.response.start":
+            self.response_started = True
+        await self._send(message)
 
 
 async def _error_response(

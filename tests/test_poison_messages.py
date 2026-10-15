@@ -7,12 +7,22 @@ import json
 import os
 import uuid
 
-from sqlalchemy import delete, select
+import pytest
+from sqlalchemy import delete, select, update
 
 from secure_chat_foundation.api.models import Device as DeviceRow
 from secure_chat_foundation.api.models import EncryptedMessage
+from secure_chat_foundation.client import cli
+from secure_chat_foundation.client.api_client import RelayClient
+from secure_chat_foundation.crypto.encoding import EncodingError
 from secure_chat_foundation.crypto.identity import IdentityKeyPair
-from secure_chat_foundation.crypto.session import SessionState
+from secure_chat_foundation.crypto.ratchet import RatchetError, ReplayDetected, SkipLimitExceeded
+from secure_chat_foundation.crypto.session import (
+    AuthenticationFailed,
+    EnvelopeMismatch,
+    SessionError,
+    SessionState,
+)
 
 
 def _b64(data: bytes) -> str:
@@ -216,3 +226,67 @@ def test_a_forged_session_start_planted_by_the_relay_is_quarantined(make_device,
     state = bob.reload()
     assert [record.reason for record in state.quarantine] == ["invalid_session_init"]
     assert state.sessions == {}
+
+
+@pytest.mark.parametrize(
+    ("tamper", "reason"),
+    [
+        # Far ahead of the receiving chain: refused before any key is derived.
+        ({"message_number": 60}, "skip_limit"),
+        # A real envelope from Alice's session, relabelled as Charlie's.
+        ({"sender_device_id": "charlie-device"}, "envelope_mismatch"),
+    ],
+)
+def test_a_relabelled_envelope_is_quarantined_with_its_reason(make_device, relay, tamper, reason):
+    alice, bob = make_device("alice-device"), make_device("bob-device")
+    make_device("charlie-device")
+    alice.send(bob, "first")
+    bob.sync()
+    alice.send(bob, "second")
+    with relay.app.state.session_factory() as db:
+        db.execute(
+            update(EncryptedMessage).where(EncryptedMessage.purged_at.is_(None)).values(**tamper)
+        )
+        db.commit()
+
+    report = bob.sync()
+    assert report.delivered == []
+    assert [record.reason for record in bob.reload().quarantine] == [reason]
+
+
+def test_an_envelope_that_does_not_parse_is_quarantined(make_device, monkeypatch):
+    # The relay validates what it serves, so only a malicious relay could send this.
+    bob = make_device("bob-device")
+    pages = iter(
+        [
+            {"messages": [{"message_id": 7, "version": 1}], "next_cursor": 7},
+            {"messages": [], "next_cursor": 7},
+        ]
+    )
+    acks: list[tuple[int, dict[str, object]]] = []
+    monkeypatch.setattr(RelayClient, "inbox", lambda _self, **_page: next(pages))
+    monkeypatch.setattr(
+        RelayClient, "ack", lambda _self, message_id, **kwargs: acks.append((message_id, kwargs))
+    )
+
+    report = bob.sync()
+    assert [record.reason for record in report.quarantined] == ["malformed"]
+    assert acks == [(7, {"disposition": "rejected", "reason": "malformed"})]
+
+
+@pytest.mark.parametrize(
+    ("failure", "reason"),
+    [
+        (AuthenticationFailed("tag"), "authentication_failed"),
+        (EnvelopeMismatch("sender"), "envelope_mismatch"),
+        (ReplayDetected("used"), "replay"),
+        (SkipLimitExceeded("gap"), "skip_limit"),
+        # Their base classes, and anything else that stops a message opening.
+        (SessionError("other"), "malformed"),
+        (RatchetError("other"), "malformed"),
+        (EncodingError("base64"), "malformed"),
+        (ValueError("other"), "malformed"),
+    ],
+)
+def test_each_failure_is_reported_with_a_content_free_reason(failure, reason):
+    assert cli._failure_reason(failure) == reason

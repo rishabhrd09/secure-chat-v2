@@ -7,6 +7,7 @@ import json
 
 import pytest
 
+from secure_chat_foundation.client import cli
 from secure_chat_foundation.client.store import LocalState
 from secure_chat_foundation.crypto.identity import IdentityKeyPair
 
@@ -133,8 +134,6 @@ def test_passphrase_policy_and_strong_default_kdf(tmp_path):
 
 
 def test_cli_takes_the_passphrase_from_the_environment(tmp_path, monkeypatch, capsys):
-    from secure_chat_foundation.client import cli
-
     path = tmp_path / "cli.json"
     monkeypatch.setenv("SECURE_CHAT_PASSPHRASE", PASSPHRASE)
     cli.main(["--state", str(path), "init", "alice-device"])
@@ -142,3 +141,21 @@ def test_cli_takes_the_passphrase_from_the_environment(tmp_path, monkeypatch, ca
     out = capsys.readouterr().out
     assert "device: alice-device" in out
     assert "agreement_private_key_b64" not in path.read_text()
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["init", "alice-device"],
+        ["migrate-state"],
+        ["register", "--server", "https://relay.example.org"],
+        ["fingerprint", "bob-device"],
+        ["send", "bob-device", "hello"],
+        ["sync"],
+        ["quarantine"],
+        ["revoke", "--yes"],
+        ["status"],
+    ],
+)
+def test_every_command_has_a_handler(argv):
+    assert callable(cli.build_parser().parse_args(argv).run)
