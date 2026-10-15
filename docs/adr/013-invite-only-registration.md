@@ -7,7 +7,7 @@ Before deployment, anyone who could reach the relay could register a device, and
 ## Decision
 
 - A production relay requires `SECURE_CHAT_INVITE_TOKEN`, a shared secret of at least 32 characters. The relay refuses to start without it. The client sends it in the `X-Invite-Token` header, reading it from `SECURE_CHAT_INVITE_TOKEN` or a hidden prompt, never from a command-line argument.
-- The check runs **before the body is read**. The route parses its own body after the gate: FastAPI decodes JSON before it runs any dependency, so a dependency would have let malformed JSON reach the parser unaudited, which an independent review caught. An outsider gets the same 403 for malformed JSON, an invalid bundle, a taken device ID or a wrong token, and cannot probe validation or learn which IDs exist.
+- The check runs **before the body is read**. It is a dependency of a route that declares no body; the route parses the body itself, after the gate. FastAPI decodes a declared JSON body before it runs any dependency, so declaring one would let malformed JSON reach the parser unaudited, which an independent review caught. An outsider gets the same 403 for malformed JSON, an invalid bundle, a taken device ID or a wrong token, and cannot probe validation or learn which IDs exist.
 - The comparison is constant time over SHA-256 digests, so neither the token's content nor its length leaks through timing.
 - Registration has its own per-IP limit (10 a minute by default), tighter than the general limit, because it is the only unauthenticated write. Every refusal is an audit event (`denied_invite`) and a JSON log line, ready for a detection rule in Phase 3.
 - Bundle lookups need a device token. Only members can read members' keys.

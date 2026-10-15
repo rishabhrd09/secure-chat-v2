@@ -242,7 +242,7 @@ deploy/               Compose stack, Caddyfile, host scripts, systemd units,
 └── terraform/        AWS: VPC, EC2, IAM, KMS, S3, SSM, ECR
 requirements/         hash-pinned lock files for the container image
 docs/                 deployment guide, hands-on lab, threat model, claims,
-                      roadmap, diagrams, ADRs 001–014
+                      roadmap, diagrams, ADRs 001–015
 .github/              CI, release (sign + SBOM), CodeQL, Dependabot
 ```
 
@@ -255,7 +255,7 @@ docs/                 deployment guide, hands-on lab, threat model, claims,
 5. [`docs/THREAT_MODEL.md`](docs/THREAT_MODEL.md): including the "what if X is compromised" tables for the application and the deployment
 6. [`docs/SECURITY_CLAIMS_AND_LIMITATIONS.md`](docs/SECURITY_CLAIMS_AND_LIMITATIONS.md)
 7. [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)
-8. [`docs/adr/`](docs/adr/): decisions 001–014, including [ADR-011](docs/adr/011-thesis-anonymous-credential-lessons.md) on the M.Tech thesis and ADRs 012–014 on the deployment
+8. [`docs/adr/`](docs/adr/): decisions 001–015, including [ADR-011](docs/adr/011-thesis-anonymous-credential-lessons.md) on the M.Tech thesis and ADRs 012–014 on the deployment
 9. [`docs/LEGACY_AUDIT.md`](docs/LEGACY_AUDIT.md) and [`REFACTOR_SUMMARY.md`](REFACTOR_SUMMARY.md): how v1 came from the 2022 college project
 10. [`CHANGELOG.md`](CHANGELOG.md)
 

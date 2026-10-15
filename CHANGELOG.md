@@ -38,6 +38,7 @@
 - `scripts/smoke_test.py` (61 end-to-end checks against a live relay: every endpoint, with its main error responses) and `deploy/rehearse.sh` (the production stack locally, with isolation, restore and leak gates).
 - CI: the tests on PostgreSQL, coverage, image and IaC scans, the rehearsal, Terraform and ShellCheck. A secret scan of every commit (gitleaks), which fails if git refused the checkout and nothing was scanned. A complexity limit (mccabe, 10). A release workflow that scans, then signs, with SBOM and provenance. CodeQL. Dependabot with a cooldown. Every action is SHA-pinned.
 - `docs/DEPLOYMENT.md`, `docs/HANDS_ON_LAB.md`, ADRs 012–014, deployment sections in the threat model and claims.
+- ADR-015: device tokens last until the device is revoked, and why that is safe for now.
 
 ### Changed
 - **Inbox pages are bounded by size:** a page stops at about 1 MiB of encoded content (`SECURE_CHAT_INBOX_PAGE_BYTES`) but always holds one message. Before, a full page of 100 maximum-size messages was about 17 MB in one response. Sizes are read first, so messages that do not fit are never loaded.

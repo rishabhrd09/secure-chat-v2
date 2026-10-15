@@ -91,6 +91,7 @@ Checked by `scripts/smoke_test.py` and `deploy/rehearse.sh` (locally and in CI o
 **Accounts and directory**
 - No authenticated user-account enrollment. A production relay requires the shared invite token, but among invitees the first registrant can claim an unused device ID. Revoked IDs are reserved.
 - No multi-device accounts, account recovery, or key transparency. Directory trust is trust-on-first-use plus safety numbers.
+- Device tokens do not expire: each lasts until its device is revoked, and there is no rotation yet ([ADR-015](adr/015-device-tokens-last-until-revoked.md)).
 
 **Endpoints and storage**
 - No protection from compromised endpoints.

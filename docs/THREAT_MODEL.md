@@ -21,7 +21,7 @@
 | plaintext | loss of confidentiality |
 | identity private keys | impersonation and possible session exposure |
 | chain/message keys | decryption of a bounded set of messages, depending on the key stolen |
-| bearer token | unauthorized use of one device's relay permissions until revoked |
+| bearer token | unauthorized use of one device's relay permissions until revoked; tokens do not expire ([ADR-015](adr/015-device-tokens-last-until-revoked.md)) |
 | public-key directory integrity | peer-key substitution and possible active MITM |
 | routing metadata | relationship, timing, size and activity disclosure |
 | service availability | delayed or lost communication |
