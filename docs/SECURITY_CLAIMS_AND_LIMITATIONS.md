@@ -72,6 +72,7 @@ Checked by `scripts/smoke_test.py` and `deploy/rehearse.sh` (locally and in CI o
 **Isolation and least privilege**
 - The relay has no route to the internet, a read-only root filesystem, no Linux capabilities, a non-root user, and no access to the instance's AWS role.
 - The relay's database role can read and write rows but cannot create, alter, drop or truncate tables. Migrations run separately as the schema owner.
+- The audit log is append-only: a trigger refuses UPDATE and DELETE on `audit_events` for every role, so a compromised relay cannot rewrite or erase its own trail.
 - Secrets are generated on the instance and stored only in SSM (KMS-encrypted) and in files mounted into the containers that need them.
 
 **Operations**

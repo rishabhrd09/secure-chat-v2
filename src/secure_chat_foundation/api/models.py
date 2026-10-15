@@ -5,6 +5,7 @@ from __future__ import annotations
 from datetime import UTC, datetime
 
 from sqlalchemy import (
+    BigInteger,
     Boolean,
     DateTime,
     ForeignKey,
@@ -33,6 +34,11 @@ NAMING_CONVENTION = {
 
 class Base(DeclarativeBase):
     metadata = MetaData(naming_convention=NAMING_CONVENTION)
+
+
+# Row IDs for tables that only grow: 64-bit, like the API's IDs. SQLite generates IDs
+# only for a column declared exactly INTEGER, which is 64-bit there anyway.
+GrowingId = BigInteger().with_variant(Integer(), "sqlite")
 
 
 class Device(Base):
@@ -67,7 +73,7 @@ class EncryptedMessage(Base):
         ),
     )
 
-    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    id: Mapped[int] = mapped_column(GrowingId, primary_key=True, autoincrement=True)
     client_message_id: Mapped[str] = mapped_column(String(36), nullable=False)
     version: Mapped[int] = mapped_column(Integer, nullable=False)
     session_id: Mapped[str] = mapped_column(String(36), nullable=False, index=True)
@@ -93,9 +99,11 @@ class EncryptedMessage(Base):
 
 
 class AuditEvent(Base):
+    """Append-only: a database trigger refuses UPDATE and DELETE (migration 0002)."""
+
     __tablename__ = "audit_events"
 
-    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    id: Mapped[int] = mapped_column(GrowingId, primary_key=True, autoincrement=True)
     actor_device_id: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
     event_type: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
     outcome: Mapped[str] = mapped_column(String(32), nullable=False)

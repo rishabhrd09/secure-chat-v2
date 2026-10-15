@@ -110,6 +110,7 @@ Run each attack, note the response, then find the line that refuses it.
 | C8 | Tamper with a state file | See below the table | `cannot unlock the state file: wrong passphrase, or the file was modified` | `client/store.py` (ADR-008) |
 | C9 | Send credentials over plain HTTP | `cd .rehearsal/lab && secure-chat-client --state x.json init x-lab && secure-chat-client --state x.json register --server http://example.org; cd ../..` | refused before any request is sent | `client/api_client.py` `require_secure_transport` |
 | C10 | Check the key exchange | `echo \| /opt/homebrew/opt/openssl@3/bin/openssl s_client -connect localhost:8443 -servername localhost -CAfile $SSL_CERT_FILE -brief 2>&1 \| grep group` | `X25519MLKEM768` (hybrid post-quantum) | `deploy/Caddyfile` `curves` |
+| C11 | Erase the audit trail as the relay | `dc exec -T -e PGPASSWORD="$(cat .rehearsal/secrets/db_app_password)" postgres psql "host=127.0.0.1 user=secure_chat_app dbname=secure_chat" -c 'DELETE FROM audit_events'` | `audit_events is append-only` | migration `0002` in `api/migrations/versions/` |
 
 For C8, flip one bit of Bob's encrypted state and try to open it:
 

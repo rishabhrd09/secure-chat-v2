@@ -83,7 +83,9 @@ EOF
   fi
   echo "the relay's root filesystem is read-only (uid $(compose exec -T relay id -u))"
   local sql
-  for sql in "CREATE TABLE intruder (i int)" "DROP TABLE audit_events" "TRUNCATE devices"; do
+  # The smoke test has written audit rows by now, so the last two reach the trigger.
+  for sql in "CREATE TABLE intruder (i int)" "DROP TABLE audit_events" "TRUNCATE devices" \
+    "UPDATE audit_events SET outcome = 'forged'" "DELETE FROM audit_events"; do
     if compose exec -T -e PGPASSWORD="$(cat "$work/secrets/db_app_password")" postgres \
       psql "host=127.0.0.1 user=secure_chat_app dbname=secure_chat" --command="$sql" \
       >/dev/null 2>&1; then
@@ -91,14 +93,14 @@ EOF
       return 1
     fi
   done
-  echo "the relay's database role cannot create, drop or truncate tables"
+  echo "the relay's database role cannot create, drop or truncate tables, or rewrite the audit log"
 
   echo "==> backup and restore drill"
   "$here/bin/secure-chat-backup"
   local before after
   before=$(count_devices)
   compose exec -T --user postgres postgres \
-    psql --dbname=secure_chat --quiet --command="DELETE FROM audit_events; DELETE FROM encrypted_messages; DELETE FROM devices"
+    psql --dbname=secure_chat --quiet --command="TRUNCATE audit_events, encrypted_messages, devices"
   "$here/bin/secure-chat-restore"
   after=$(count_devices)
   if [ "$before" != "$after" ]; then

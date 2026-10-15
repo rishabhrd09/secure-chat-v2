@@ -40,6 +40,7 @@
 - `docs/DEPLOYMENT.md`, `docs/HANDS_ON_LAB.md`, ADRs 012–014, deployment sections in the threat model and claims.
 
 ### Changed
+- **The audit log is append-only** (migration 0002): a trigger refuses `UPDATE` and `DELETE` on `audit_events` for every role, and the rehearsal checks that the relay's role cannot rewrite it. Message and audit IDs are 64-bit on PostgreSQL, matching the API; they were 32-bit and would have run out at about 2.1 billion.
 - **The relay is split into routers** (`api/routers/`: health, devices, messages, notifications); `create_app` only assembles the app. The database session is a FastAPI dependency, opened only for routes that use it and closed in a worker thread, and the edge middleware is pure ASGI. A test shows a slow rollback on close does not stall other requests.
 - Each setting's default is written once, on `Settings`; `ENV_VARIABLES` maps the `SECURE_CHAT_*` variables to settings. Before, `from_env` repeated every default, so changing one on `Settings` would not have reached a relay configured from the environment.
 - **Bundle lookups need a device token** (only members can read the key directory).
