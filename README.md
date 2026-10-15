@@ -220,15 +220,18 @@ The client validates Bob's SAN, both sides require certificates from the private
 
 ```text
 src/secure_chat_foundation/
-├── api/              FastAPI relay: routes, models, auth, rate limiting, WSS tickets,
+├── api/              FastAPI relay: app assembly, middleware, dependencies, models,
+│   │                 auth, rate limiting, WSS tickets, delivery, registration,
 │   │                 retention (purge), revocation, audit, JSON logs,
 │   │                 operator CLI (secure-chat-admin)
+│   ├── routers/      the routes: health, devices, messages, notifications
 │   └── migrations/   Alembic schema migrations
 ├── client/           CLI, relay client, encrypted state file, quarantine
 ├── crypto/           identity, HKDF, symmetric ratchet, AES-GCM sessions
 ├── tls_lab/          optional TCP framing + TLS 1.3/mTLS learning lab
 ├── config.py         settings, secrets from files, production safety checks
-└── dispositions.py   delivery/rejection vocabulary shared by relay and client
+├── dispositions.py   delivery/rejection vocabulary shared by relay and client
+└── wire.py           names both sides must agree on (invite header, loopback hosts)
 
 tests/                attack and behaviour tests (in-process relay + real CLI code)
 scripts/              portfolio demo; end-to-end checks against a live relay

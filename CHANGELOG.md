@@ -13,7 +13,7 @@
   - **One message the relay refused (413) blocked every later send** from that device. Permanent refusals are dropped with a clear error; a refused session start also drops its session, so the next message starts a new one. Network errors, 5xx and 429 are still retried.
   - **Acknowledging another device's message answered 403, a missing one 404**, so callers could probe which IDs exist. Both are 404 now; the attempt is still audited.
   - **A frame that was not JSON after WebSocket login crashed the handler.** It closes the socket with 1008 now.
-  - **Three async handlers ran database calls on the event loop**, so one slow query stalled every request and socket on the process (an unrelated health check waited 0.51 s). The database work runs in worker threads; sending moved to `api/messages.py` and registration to `api/devices.py`.
+  - **Three async handlers ran database calls on the event loop**, so one slow query stalled every request and socket on the process (an unrelated health check waited 0.51 s). The database work runs in worker threads; sending is in `api/delivery.py` and registration in `api/registration.py`.
 - Found by an independent review of this phase and fixed, each with a regression test or check:
   - Malformed JSON reached FastAPI's parser before the invite gate, unaudited and without the rate limit. The register route now reads its body after the gate.
   - A hint to a socket that had just disconnected turned a successful send into a 500.
@@ -40,6 +40,8 @@
 - `docs/DEPLOYMENT.md`, `docs/HANDS_ON_LAB.md`, ADRs 012–014, deployment sections in the threat model and claims.
 
 ### Changed
+- **The relay is split into routers** (`api/routers/`: health, devices, messages, notifications); `create_app` only assembles the app. The database session is a FastAPI dependency, opened only for routes that use it and closed in a worker thread, and the edge middleware is pure ASGI. A test shows a slow rollback on close does not stall other requests.
+- Each setting's default is written once, on `Settings`; `ENV_VARIABLES` maps the `SECURE_CHAT_*` variables to settings. Before, `from_env` repeated every default, so changing one on `Settings` would not have reached a relay configured from the environment.
 - **Bundle lookups need a device token** (only members can read the key directory).
 - The client refuses to send credentials over plain HTTP except to localhost, and asks for the invite token when the relay requires one.
 - Constraint names follow a naming convention, so migrations can refer to them on every database.

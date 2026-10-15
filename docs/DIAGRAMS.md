@@ -163,12 +163,16 @@ flowchart TB
   end
   subgraph api_pkg["api/"]
     direction TB
-    app["app.py<br/>routes and middleware"] --> guards["auth · tickets<br/>rate_limit · websockets"]
-    app --> schemas["schemas.py"]
-    app --> ops["retention · revocation<br/>audit · logs"]
-    admin["admin.py<br/>operator CLI"] --> ops
+    app["app.py<br/>assembles the relay"] --> edge["middleware · errors"]
+    app --> routers["routers/<br/>health · devices · messages · notifications"]
+    routers --> deps["dependencies.py<br/>session · caller · shared state"]
+    routers --> schemas["schemas.py"]
+    routers --> services["delivery · registration<br/>revocation · retention"]
+    deps --> guards["auth · tickets<br/>rate_limit · websockets"]
+    admin["admin.py<br/>operator CLI"] --> services
+    services & edge --> ops["audit · logs"]
     app & admin --> db["db.py<br/>+ migrations/"]
-    guards & ops & db --> models["models.py"]
+    guards & services & ops & db --> models["models.py"]
   end
   subgraph crypto_pkg["crypto/"]
     direction TB
@@ -180,9 +184,9 @@ flowchart TB
     tls_cli["cli.py"] --> peer["peer.py"] --> contexts["contexts.py"]
     peer --> framing["framing.py"]
   end
-  shared["config.py · dispositions.py"]
+  shared["config.py · dispositions.py · wire.py"]
   cli & store & api_client --> session
-  app & schemas --> session
+  services & schemas --> session
   client_pkg & api_pkg --> shared
 ```
 
@@ -278,13 +282,13 @@ flowchart TB
 | Cryptography | X25519, Ed25519, HKDF key separation, HMAC ratchet, AES-256-GCM with AAD, replay and skipped keys, commit-after-verify, safety numbers | `crypto/` | `test_crypto.py` |
 | Key storage | Argon2id, authenticated file header, bounded KDF parameters, v1 migration | `client/store.py` | `test_state_encryption.py` |
 | Network security | TLS 1.3, mutual TLS, private PKI and SAN checks, STARTTLS downgrade and strict abort, TCP framing | `tls_lab/` | `test_tls_lab.py`, `test_framing.py` |
-| WebSocket security | Origin allowlist, single-use tickets, first-frame auth, auth timeout | `api/app.py`, `api/tickets.py` | `test_websocket.py` |
-| API security | Object-level authorization, sender binding, strict validation, size and rate limits, idempotency | `api/app.py`, `api/schemas.py` | `test_api.py` |
+| WebSocket security | Origin allowlist, single-use tickets, first-frame auth, auth timeout | `api/routers/notifications.py`, `api/tickets.py` | `test_websocket.py` |
+| API security | Object-level authorization, sender binding, strict validation, size and rate limits, idempotency | `api/routers/`, `api/delivery.py`, `api/schemas.py` | `test_api.py` |
 | Abuse resistance | Poison-message quarantine, held key changes, AEAD-bound de-duplication | `client/cli.py` | `test_poison_messages.py` |
 | Data protection | Purge on delivery, TTLs, tombstones, content-free records | `api/retention.py` | `test_retention.py` |
 | Device lifecycle | Self and operator revocation, 410 semantics, reserved IDs | `api/revocation.py` | `test_revocation.py` |
 | Secure engineering | STRIDE, compromise table, ADRs, tests that fail on v1, CI gates | `docs/`, `.github/workflows/ci.yml` | the whole suite |
-| Production hardening | Fail-closed production settings, invite-only registration, request IDs, JSON audit logs, body limits, probes | `config.py`, `api/app.py`, `api/logs.py` | `test_config.py`, `test_hardening.py` |
+| Production hardening | Fail-closed production settings, invite-only registration, request IDs, JSON audit logs, body limits, probes | `config.py`, `api/middleware.py`, `api/routers/`, `api/logs.py` | `test_config.py`, `test_hardening.py` |
 | Database operations | Alembic migrations, schema-drift test, least-privilege roles, verified backups, restore drill | `api/db.py`, `api/migrations/`, `deploy/` | `test_migrations.py`, `deploy/rehearse.sh` |
 | Cloud security | VPC, security groups, IAM least privilege, IMDSv2, KMS, SSM secrets, flow logs, no SSH | `deploy/terraform/` | Trivy IaC scan, `terraform validate` |
 | Supply chain | Hash-locked wheels, digest-pinned images, SHA-pinned actions, SBOM, provenance, scan-then-sign | `Dockerfile`, `.github/workflows/` | CI, release workflow |
