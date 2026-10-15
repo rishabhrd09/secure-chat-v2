@@ -37,7 +37,8 @@ Every claim below is backed by code and an automated test or check. Items marked
 - v1 plaintext files are refused until `migrate-state` encrypts them.
 
 **Relay authorization**
-- Bearer authorization binds message send, inbox and ack to a device.
+- Bearer authorization binds message send, inbox and ack to a device. Acknowledging another device's message gets the same 404 as a message that does not exist, so callers cannot probe which IDs are in use.
+- Every envelope field is checked for format and length before anything else uses it: canonical UUIDs, bounded device IDs, version 1, and keys, nonces and signatures of their exact sizes. Bad input is a 422, never a server error.
 - Duplicate client UUIDs are idempotent, and conflicting counters are rejected.
 - Rejection reasons on ack are a fixed, content-free list and are audited.
 
@@ -48,7 +49,7 @@ Every claim below is backed by code and an automated test or check. Items marked
 
 **Device revocation (v2)**
 - A device can revoke itself, and an operator can revoke a lost device.
-- Its token stops working and queued ciphertext for it is purged.
+- Its token stops working and queued ciphertext for it is purged. A WebSocket ticket issued before the revocation can no longer open a socket.
 - Its ID can never be registered again.
 - Peers see `410 Gone`, refuse to send to it, and quarantine messages it had queued.
 

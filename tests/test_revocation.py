@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import pytest
 from sqlalchemy import select
+from starlette.websockets import WebSocketDisconnect
 
 from secure_chat_foundation.api.models import AuditEvent, EncryptedMessage
 from secure_chat_foundation.client import cli
@@ -103,3 +104,30 @@ def test_cli_revoke_and_how_peers_handle_a_revoked_device(make_device, relay, ca
     assert "bob-device" in alice.reload().revoked_peers
     with pytest.raises(RuntimeError, match="revoked"):
         alice.send(bob, "are you there?")
+
+
+def _socket_refused(relay, ticket: str) -> int:
+    with relay.http.websocket_connect("/v1/ws", headers={"origin": "https://chat.test"}) as ws:
+        ws.send_json({"type": "auth", "ticket": ticket})
+        with pytest.raises(WebSocketDisconnect) as closed:
+            ws.receive_json()
+    return closed.value.code
+
+
+def test_a_ticket_issued_before_self_revocation_opens_no_socket(relay):
+    token = _register(relay.http, IdentityKeyPair.generate("alice-device"))
+    ticket = relay.http.post("/v1/ws-ticket", headers=_auth(token)).json()["ticket"]
+    relay.http.post("/v1/devices/me/revoke", headers=_auth(token))
+    assert _socket_refused(relay, ticket) == 1008
+
+
+def test_a_ticket_issued_before_operator_revocation_opens_no_socket(relay, monkeypatch, capsys):
+    # The operator CLI runs in another process and cannot see the relay's in-memory
+    # tickets, so the relay must check the database when a ticket is used.
+    from secure_chat_foundation.api import admin
+
+    token = _register(relay.http, IdentityKeyPair.generate("bob-device"))
+    ticket = relay.http.post("/v1/ws-ticket", headers=_auth(token)).json()["ticket"]
+    monkeypatch.setenv("SECURE_CHAT_DATABASE_URL", relay.database_url)
+    admin.main(["revoke-device", "bob-device", "--reason", "lost"])
+    assert _socket_refused(relay, ticket) == 1008

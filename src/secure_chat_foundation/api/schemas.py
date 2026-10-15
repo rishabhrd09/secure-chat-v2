@@ -6,9 +6,9 @@ import hashlib
 import json
 import re
 from datetime import datetime
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from secure_chat_foundation.crypto.encoding import EncodingError, b64decode
 from secure_chat_foundation.crypto.identity import PublicBundle
@@ -16,6 +16,31 @@ from secure_chat_foundation.crypto.session import EncryptedEnvelope, SessionInit
 from secure_chat_foundation.dispositions import Disposition, RejectReason
 
 DEVICE_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{2,63}$")
+# Canonical lowercase UUID text, exactly as clients generate it. The value is bound
+# into the AEAD associated data, so a second spelling of the same UUID is refused.
+UUID_RE = r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+
+
+def _base64_of(length: int) -> AfterValidator:
+    """Standard Base64 that decodes to exactly ``length`` bytes."""
+
+    def check(value: str) -> str:
+        try:
+            b64decode(value, expected_length=length)
+        except EncodingError as exc:
+            raise ValueError(str(exc)) from exc
+        return value
+
+    return AfterValidator(check)
+
+
+# Every field is bounded before anything else looks at it, so an oversized value is a
+# validation error (422), never a database error. Lengths cap the text before decoding.
+Uuid = Annotated[str, Field(pattern=UUID_RE)]
+DeviceId = Annotated[str, Field(min_length=3, max_length=64, pattern=DEVICE_ID_RE.pattern)]
+Key32 = Annotated[str, Field(max_length=64), _base64_of(32)]
+Signature64 = Annotated[str, Field(max_length=128), _base64_of(64)]
+Nonce12 = Annotated[str, Field(max_length=32), _base64_of(12)]
 
 
 class StrictModel(BaseModel):
@@ -23,17 +48,10 @@ class StrictModel(BaseModel):
 
 
 class DeviceRegisterRequest(StrictModel):
-    device_id: str = Field(min_length=3, max_length=64)
-    agreement_public_key_b64: str
-    signing_public_key_b64: str
-    bundle_signature_b64: str
-
-    @field_validator("device_id")
-    @classmethod
-    def validate_device_id(cls, value: str) -> str:
-        if not DEVICE_ID_RE.fullmatch(value):
-            raise ValueError("device_id may contain letters, digits, dot, underscore, and dash")
-        return value
+    device_id: DeviceId
+    agreement_public_key_b64: Key32
+    signing_public_key_b64: Key32
+    bundle_signature_b64: Signature64
 
     @model_validator(mode="after")
     def validate_bundle(self) -> DeviceRegisterRequest:
@@ -62,36 +80,27 @@ class PublicBundleResponse(StrictModel):
 
 
 class SessionInitPayload(StrictModel):
-    version: int = 1
-    session_id: str
-    initiator_device_id: str
-    responder_device_id: str
-    ephemeral_public_key_b64: str
-    signature_b64: str
+    version: Literal[1] = 1
+    session_id: Uuid
+    initiator_device_id: DeviceId
+    responder_device_id: DeviceId
+    ephemeral_public_key_b64: Key32
+    signature_b64: Signature64
 
     def as_session_init(self) -> SessionInit:
         return SessionInit.from_dict(self.model_dump())
 
 
 class MessageCreateRequest(StrictModel):
-    version: int = 1
-    client_message_id: str
-    session_id: str
-    sender_device_id: str
-    recipient_device_id: str
+    version: Literal[1] = 1
+    client_message_id: Uuid
+    session_id: Uuid
+    sender_device_id: DeviceId
+    recipient_device_id: DeviceId
     message_number: int = Field(ge=0, le=2**31 - 1)
-    nonce_b64: str
+    nonce_b64: Nonce12
     ciphertext_b64: str
     session_init: SessionInitPayload | None = None
-
-    @field_validator("nonce_b64")
-    @classmethod
-    def validate_nonce(cls, value: str) -> str:
-        try:
-            b64decode(value, expected_length=12)
-        except EncodingError as exc:
-            raise ValueError(str(exc)) from exc
-        return value
 
     @field_validator("ciphertext_b64")
     @classmethod

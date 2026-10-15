@@ -165,7 +165,8 @@ The client validates Bob's SAN, both sides require certificates from the private
 - replay and tamper rejection without state advancement.
 
 **Relay**
-- sender binding, and BOLA-safe inbox and ack;
+- sender binding, and BOLA-safe inbox and ack (another device's message looks missing: 404);
+- every envelope field format- and length-checked, so bad input is a 422, never a crash;
 - idempotency, conflicting counters rejected;
 - ciphertext purged on ack, and retries idempotent after the purge;
 - validated rejection dispositions;
@@ -209,7 +210,7 @@ The client validates Bob's SAN, both sides require certificates from the private
 - the client refuses plain HTTP to remote hosts.
 
 **Deployed stack (`deploy/rehearse.sh`, in CI)**
-- 57 end-to-end checks through Caddy, covering every endpoint and its main error responses: TLS, headers, invite-only, the key directory, WSS rules, BOLA, spoofing, idempotency, paging, the E2EE round trip, revocation;
+- 61 end-to-end checks through Caddy, covering every endpoint and its main error responses: TLS, headers, invite-only, the key directory, WSS rules, BOLA, spoofing, idempotency, paging, the E2EE round trip, revocation;
 - isolation and database least privilege; backup and restore drill; no secrets in any log.
 
 **TLS lab**

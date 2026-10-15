@@ -28,7 +28,7 @@ from secure_chat_foundation.crypto.session import (
 )
 from secure_chat_foundation.dispositions import RejectReason
 
-from .api_client import DeviceRevoked, InviteRequired, RelayClient
+from .api_client import DeviceRevoked, InviteRequired, RelayClient, RelayRefused
 from .store import LocalState, QuarantineRecord, StateFile, migrate_plaintext_state
 
 DEFAULT_STATE = Path(".secure-chat-client.json")
@@ -45,6 +45,10 @@ class PeerKeyChanged(RuntimeError):
 
 class PeerRevoked(RuntimeError):
     """The relay reports that a peer device has been revoked."""
+
+
+class MessageRefused(RuntimeError):
+    """The relay refused a message for good; it was dropped, not queued for retry."""
 
 
 PeerStatus = PublicBundle | Literal["held", "revoked"]
@@ -251,19 +255,47 @@ def flush_outbox(
     store: StateFile,
     *,
     http: httpx.Client | None = None,
-) -> None:
+) -> dict[str, str]:
+    """Send queued envelopes in order; return {client_message_id: reason} for refusals.
+
+    An envelope the relay refuses for good is dropped rather than retried, or it
+    would block every message queued behind it. If it started a session, the
+    session goes too, with anything queued in it, so the next message starts a
+    new one the peer can decrypt. Network errors, 5xx and 429 keep the envelope
+    queued for a later retry.
+    """
     if not state.outbox:
-        return
+        return {}
     client = relay_for(state, http=http)
+    refused: dict[str, str] = {}
     for envelope in list(state.outbox):
+        if envelope not in state.outbox:
+            continue  # dropped along with the session it belonged to
         try:
             client.send(envelope)
         except DeviceRevoked:
             # The recipient was revoked; this envelope can never be delivered.
             _mark_peer_revoked(state, envelope.recipient_device_id)
             print(f"dropped a queued message to revoked device {envelope.recipient_device_id}")
-        state.outbox.remove(envelope)
+        except RelayRefused as exc:
+            refused[envelope.client_message_id] = str(exc)
+            if envelope.session_init is not None:
+                _forget_session(state, envelope.session_id)
+            print(f"dropped message {envelope.client_message_id}: {exc}")
+        if envelope in state.outbox:
+            state.outbox.remove(envelope)
         store.save(state)
+    return refused
+
+
+def _forget_session(state: LocalState, session_id: str) -> None:
+    """Drop a session whose first message never reached the relay, and its queued messages."""
+    session = state.sessions.pop(session_id, None)
+    if session is not None and state.active_session_by_peer.get(session.peer_device_id) == (
+        session_id
+    ):
+        state.active_session_by_peer.pop(session.peer_device_id, None)
+    state.outbox[:] = [queued for queued in state.outbox if queued.session_id != session_id]
 
 
 def send_message(
@@ -298,7 +330,9 @@ def send_message(
     # A retry sends the same idempotent envelope instead of reusing/losing a key.
     state.outbox.append(envelope)
     store.save(state)
-    flush_outbox(state, store, http=http)
+    refused = flush_outbox(state, store, http=http)
+    if envelope.client_message_id in refused:
+        raise MessageRefused(f"message not sent: {refused[envelope.client_message_id]}")
     print(
         f"queued encrypted message {envelope.client_message_id} "
         f"(session={envelope.session_id}, n={envelope.message_number})"

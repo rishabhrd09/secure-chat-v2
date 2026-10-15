@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import hmac
-import json
 import logging
 import logging.config
 import time
@@ -19,6 +18,7 @@ from fastapi import (
     Depends,
     FastAPI,
     HTTPException,
+    Path,
     Query,
     Request,
     WebSocket,
@@ -28,22 +28,24 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from pydantic import ValidationError
 from sqlalchemy import select
-from sqlalchemy.exc import IntegrityError, SQLAlchemyError
+from sqlalchemy.exc import DataError, SQLAlchemyError
 from sqlalchemy.orm import Session
+from starlette.concurrency import run_in_threadpool
 from starlette.middleware.base import RequestResponseEndpoint
 from starlette.responses import Response
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from secure_chat_foundation import __version__
 from secure_chat_foundation.config import InsecureConfiguration, Settings
-from secure_chat_foundation.crypto.encoding import b64decode
-from secure_chat_foundation.crypto.identity import PublicBundle
+from secure_chat_foundation.crypto.encoding import EncodingError
 from secure_chat_foundation.crypto.session import SessionError
 
 from .audit import record_audit
-from .auth import authenticated_device, issue_device_token
+from .auth import authenticated_device
 from .db import create_database_engine, create_session_factory, initialise_database, ping
+from .devices import register_new_device
 from .logs import REQUEST_ID, logging_config, request_id_from
+from .messages import accept_message
 from .models import Device, EncryptedMessage, utc_now
 from .rate_limit import FixedWindowLimiter
 from .retention import PurgeResult, purge_content, purge_expired
@@ -61,7 +63,6 @@ from .schemas import (
     RevokeResponse,
     StoredEnvelopeResponse,
     WebSocketTicketResponse,
-    envelope_digest,
     envelope_payload_from_row,
 )
 from .tickets import TicketStore
@@ -70,8 +71,11 @@ from .websockets import ConnectionManager
 LOGGER = logging.getLogger("secure_chat_foundation.api")
 ACCESS_LOGGER = logging.getLogger("secure_chat_foundation.access")
 
+# IDs fit in a signed 64-bit integer; anything larger is a validation error, not a crash.
+MAX_ID = 2**63 - 1
 AuthenticatedDevice = Annotated[Device, Depends(authenticated_device)]
-InboxCursor = Annotated[int, Query(ge=0)]
+InboxCursor = Annotated[int, Query(ge=0, le=MAX_ID)]
+MessageId = Annotated[int, Path(ge=1, le=MAX_ID)]
 InboxLimit = Annotated[int, Query(alias="limit", ge=1, le=100)]
 MAX_TICKET_LENGTH = 128
 # A header name, not a secret.
@@ -248,10 +252,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             response = await call_next(request)
             return response
         except Exception:
-            session.rollback()
+            await run_in_threadpool(session.rollback)
             raise
         finally:
-            session.close()
+            # Closing an open transaction rolls it back, a database round trip: do it in a
+            # worker thread, not on the event loop. A session never used costs nothing.
+            if session.in_transaction():
+                await run_in_threadpool(session.close)
+            else:
+                session.close()
 
     app.add_middleware(BodySizeLimit, max_bytes=chosen.max_request_bytes)
 
@@ -289,6 +298,21 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.exception_handler(SessionError)
     async def session_error_handler(_request: Request, exc: SessionError) -> JSONResponse:
         return JSONResponse(status_code=422, content={"detail": str(exc)})
+
+    @app.exception_handler(EncodingError)
+    async def encoding_error_handler(_request: Request, exc: EncodingError) -> JSONResponse:
+        return JSONResponse(status_code=422, content={"detail": str(exc)})
+
+    @app.exception_handler(DataError)
+    async def data_error_handler(_request: Request, _exc: DataError) -> JSONResponse:
+        # Validation should stop such values first; this is the backstop, never a 500.
+        return JSONResponse(status_code=422, content={"detail": "a value is out of range"})
+
+    def device_is_active(device_id: str) -> bool:
+        """Revocation may come from the operator CLI in another process: ask the database."""
+        with session_factory() as session:
+            device = session.get(Device, device_id)
+            return device is not None and not device.revoked
 
     def limit(request: Request, key: str) -> None:
         client_ip = request.client.host if request.client else "unknown"
@@ -345,7 +369,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         },
     )
     async def register_device(request: Request) -> DeviceRegisterResponse:
-        check_registration_allowed(request)
+        await run_in_threadpool(check_registration_allowed, request)
         try:
             payload = DeviceRegisterRequest.model_validate_json(await request.body())
         except ValidationError as exc:
@@ -353,33 +377,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise RequestValidationError(
                 [{**error, "loc": ("body", *error["loc"])} for error in errors]
             ) from exc
-        session: Session = request.state.db
-        if session.get(Device, payload.device_id) is not None:
-            raise HTTPException(status_code=409, detail="device_id is already registered")
-        token, digest = issue_device_token()
-        bundle = payload.as_bundle()
-        device = Device(
-            id=bundle.device_id,
-            agreement_public_key_b64=bundle.agreement_public_key_b64,
-            signing_public_key_b64=bundle.signing_public_key_b64,
-            bundle_signature_b64=bundle.bundle_signature_b64,
-            token_hash=digest,
-        )
-        session.add(device)
-        record_audit(
-            session,
-            event_type="device_registered",
-            outcome="success",
-            actor_device_id=device.id,
-            resource_id=device.id,
-        )
-        try:
-            session.commit()
-        except IntegrityError as exc:
-            # Two registrations raced for the same ID; the loser gets the usual answer.
-            session.rollback()
-            raise HTTPException(status_code=409, detail="device_id is already registered") from exc
-        return DeviceRegisterResponse(device_id=device.id, bearer_token=token)
+        token = await run_in_threadpool(register_new_device, request.state.db, payload)
+        return DeviceRegisterResponse(device_id=payload.device_id, bearer_token=token)
 
     @app.get(
         "/v1/devices/{device_id}/bundle",
@@ -412,7 +411,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         limit(request, f"revoke:{device.id}")
         session: Session = request.state.db
         reason = (body or RevokeRequest()).reason
-        purged = revoke_device(session, device, revoked_by="self", reason=reason)
+        purged = await run_in_threadpool(
+            revoke_device, session, device, revoked_by="self", reason=reason
+        )
+        app.state.tickets.discard_device(device.id)
         await app.state.connections.close_device(device.id, reason="device revoked")
         return RevokeResponse(device_id=device.id, revoked=True, purged_messages=purged)
 
@@ -427,108 +429,19 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         device: AuthenticatedDevice,
     ) -> MessageAcceptedResponse:
         limit(request, f"message:{device.id}")
-        session: Session = request.state.db
-        if payload.sender_device_id != device.id:
-            record_audit(
-                session,
-                event_type="message_send",
-                outcome="denied_sender_mismatch",
-                actor_device_id=device.id,
-            )
-            session.commit()
-            raise HTTPException(
-                status_code=403,
-                detail="sender does not match authenticated device",
-            )
-        recipient = session.get(Device, payload.recipient_device_id)
-        if recipient is None:
-            raise HTTPException(status_code=404, detail="recipient device not found")
-        if recipient.revoked:
-            raise HTTPException(status_code=410, detail="recipient device has been revoked")
-        if payload.recipient_device_id == device.id:
-            raise HTTPException(status_code=422, detail="sender and recipient must be different")
-        ciphertext_size = len(b64decode(payload.ciphertext_b64))
-        if ciphertext_size > chosen.max_ciphertext_bytes:
-            raise HTTPException(status_code=413, detail="ciphertext exceeds configured size limit")
-
-        envelope = payload.as_envelope()
-        if envelope.session_init is not None:
-            if envelope.message_number != 0:
-                raise HTTPException(
-                    status_code=422,
-                    detail="session_init is allowed only on message 0",
-                )
-            if envelope.session_init.session_id != envelope.session_id:
-                raise HTTPException(status_code=422, detail="session_init session_id mismatch")
-            if envelope.session_init.initiator_device_id != envelope.sender_device_id:
-                raise HTTPException(status_code=422, detail="session_init initiator mismatch")
-            if envelope.session_init.responder_device_id != envelope.recipient_device_id:
-                raise HTTPException(status_code=422, detail="session_init responder mismatch")
-            sender_bundle = PublicBundle(
-                device_id=device.id,
-                agreement_public_key_b64=device.agreement_public_key_b64,
-                signing_public_key_b64=device.signing_public_key_b64,
-                bundle_signature_b64=device.bundle_signature_b64,
-            )
-            envelope.session_init.verify(sender_bundle)
-
-        digest = envelope_digest(payload)
-        existing = session.scalar(
-            select(EncryptedMessage).where(
-                EncryptedMessage.sender_device_id == device.id,
-                EncryptedMessage.client_message_id == payload.client_message_id,
-            )
+        accepted = await run_in_threadpool(
+            accept_message,
+            request.state.db,
+            payload,
+            device,
+            max_ciphertext_bytes=chosen.max_ciphertext_bytes,
         )
-        if existing is not None:
-            # Compare digests, not ciphertext: delivered rows no longer hold content.
-            same = existing.envelope_sha256 is not None and hmac.compare_digest(
-                existing.envelope_sha256, digest
+        if not accepted.duplicate:
+            await app.state.connections.notify(
+                accepted.recipient_device_id,
+                {"type": "message_available", "message_id": accepted.message_id},
             )
-            if not same:
-                raise HTTPException(
-                    status_code=409,
-                    detail="client_message_id was already used with different content",
-                )
-            return MessageAcceptedResponse(message_id=existing.id, duplicate=True)
-
-        row = EncryptedMessage(
-            version=payload.version,
-            client_message_id=payload.client_message_id,
-            session_id=payload.session_id,
-            sender_device_id=payload.sender_device_id,
-            recipient_device_id=payload.recipient_device_id,
-            message_number=payload.message_number,
-            nonce_b64=payload.nonce_b64,
-            ciphertext_b64=payload.ciphertext_b64,
-            session_init_json=(
-                json.dumps(payload.session_init.model_dump(), sort_keys=True)
-                if payload.session_init is not None
-                else None
-            ),
-            envelope_sha256=digest,
-        )
-        session.add(row)
-        record_audit(
-            session,
-            event_type="message_queued",
-            outcome="success",
-            actor_device_id=device.id,
-            resource_id=payload.client_message_id,
-        )
-        try:
-            session.commit()
-        except IntegrityError as exc:
-            session.rollback()
-            raise HTTPException(
-                status_code=409,
-                detail="duplicate or conflicting ratchet message number",
-            ) from exc
-        session.refresh(row)
-        await app.state.connections.notify(
-            recipient.id,
-            {"type": "message_available", "message_id": row.id},
-        )
-        return MessageAcceptedResponse(message_id=row.id, duplicate=False)
+        return MessageAcceptedResponse(message_id=accepted.message_id, duplicate=accepted.duplicate)
 
     @app.get("/v1/messages/inbox", response_model=InboxResponse)
     def inbox(
@@ -559,7 +472,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.post("/v1/messages/{message_id}/ack", response_model=AckResponse)
     def acknowledge(
-        message_id: int,
+        message_id: MessageId,
         request: Request,
         device: AuthenticatedDevice,
         body: Annotated[AckRequest | None, Body()] = None,
@@ -567,18 +480,19 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         limit(request, f"ack:{device.id}")
         session: Session = request.state.db
         row = session.get(EncryptedMessage, message_id)
-        if row is None:
+        if row is None or row.recipient_device_id != device.id:
+            # The same answer for "not yours" and "does not exist", so a caller cannot
+            # probe which message IDs are in use. The attempt is still audited.
+            if row is not None:
+                record_audit(
+                    session,
+                    event_type="message_ack",
+                    outcome="denied_bola",
+                    actor_device_id=device.id,
+                    resource_id=str(message_id),
+                )
+                session.commit()
             raise HTTPException(status_code=404, detail="message not found")
-        if row.recipient_device_id != device.id:
-            record_audit(
-                session,
-                event_type="message_ack",
-                outcome="denied_bola",
-                actor_device_id=device.id,
-                resource_id=str(message_id),
-            )
-            session.commit()
-            raise HTTPException(status_code=403, detail="message is not addressed to this device")
         if row.acknowledged_at is None:
             ack = body or AckRequest()
             now = utc_now()
@@ -646,7 +560,18 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         try:
             await websocket.send_json({"type": "ready", "device_id": device_id})
             while True:
-                message = await websocket.receive_json()
+                try:
+                    message = await websocket.receive_json()
+                except (ValueError, KeyError, TypeError):
+                    # Not JSON, or a binary frame: the protocol uses neither.
+                    await _refuse(
+                        websocket,
+                        client_ip,
+                        "frame_malformed",
+                        "invalid frame",
+                        event="websocket_frame",
+                    )
+                    return
                 if message == {"type": "ping"}:
                     await websocket.send_json({"type": "pong"})
                 else:
@@ -657,10 +582,17 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         finally:
             await app.state.connections.disconnect(device_id, websocket)
 
-    async def _refuse(websocket: WebSocket, client_ip: str, outcome: str, reason: str) -> None:
+    async def _refuse(
+        websocket: WebSocket,
+        client_ip: str,
+        outcome: str,
+        reason: str,
+        *,
+        event: str = "websocket_auth",
+    ) -> None:
         LOGGER.info(
             "websocket refused",
-            extra={"event": "websocket_auth", "outcome": outcome, "client_ip": client_ip},
+            extra={"event": event, "outcome": outcome, "client_ip": client_ip},
         )
         await websocket.close(code=1008, reason=reason)
 
@@ -685,8 +617,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             await _refuse(websocket, client_ip, "auth_malformed", "invalid authentication frame")
             return None
         device_id: str | None = app.state.tickets.consume(ticket)
-        if device_id is None:
+        # A ticket issued before revocation must not outlive it; the operator CLI revokes
+        # from another process, so the database has the final word.
+        if device_id is None or not await run_in_threadpool(device_is_active, device_id):
             await _refuse(websocket, client_ip, "ticket_invalid", "invalid or expired ticket")
+            return None
         return device_id
 
     return app

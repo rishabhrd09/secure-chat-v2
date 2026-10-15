@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import json
 import os
 import uuid
 
@@ -166,3 +167,31 @@ def test_quarantine_records_hold_no_message_content(make_device):
         "reason", "envelope_sha256", "quarantined_at",
     }
     assert str(junk["ciphertext_b64"]) not in str(record)
+
+
+def test_a_forged_session_start_planted_by_the_relay_is_quarantined(make_device, relay):
+    # The relay verifies session-start signatures, so only a malicious relay could
+    # deliver a forged one; the client must refuse it on its own.
+    alice, bob = make_device("alice-device"), make_device("bob-device")
+    mallory = IdentityKeyPair.generate("mallory-device")
+    bob_bundle = bob.state.identity.public_bundle()
+    envelope = SessionState.initiate(alice.state.identity, bob_bundle).encrypt(b"x").as_dict()
+    forged = SessionState.initiate(mallory, bob_bundle).encrypt(b"x").as_dict()
+    envelope["session_init"]["signature_b64"] = forged["session_init"]["signature_b64"]
+    with relay.app.state.session_factory() as db:
+        db.add(
+            EncryptedMessage(
+                **{key: envelope[key] for key in (
+                    "client_message_id", "version", "session_id", "sender_device_id",
+                    "recipient_device_id", "message_number", "nonce_b64", "ciphertext_b64",
+                )},
+                session_init_json=json.dumps(envelope["session_init"], sort_keys=True),
+                envelope_sha256="0" * 64,
+            )
+        )
+        db.commit()
+
+    bob.sync()
+    state = bob.reload()
+    assert [record.reason for record in state.quarantine] == ["invalid_session_init"]
+    assert state.sessions == {}

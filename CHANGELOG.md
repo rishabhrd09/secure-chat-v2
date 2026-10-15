@@ -6,6 +6,14 @@
 - **The relay could not serve from a container:** `secure-chat-api` was hard-wired to 127.0.0.1:8000. Host and port are now settings, and uvicorn trusts `X-Forwarded-For` only from configured proxies, so rate limits key on the real client IP.
 - **Caddy logged the invite token** (custom headers are not redacted by default). Found by the rehearsal's leak gate; the access log now drops the header.
 - Rate-limit windows were never forgotten; a client could hold unlimited WebSockets; a recipient that stopped reading could stall senders.
+- Found by a second independent review (code quality and design) and fixed, each with a test that fails on the old code:
+  - **A ticket issued before revocation still opened a WebSocket.** The relay now checks the database when a ticket is used (operator revocations happen in another process) and forgets a device's tickets when it revokes itself.
+  - **Envelope fields had no format or length checks**, and on PostgreSQL an oversized message ID crashed the request with a 500. IDs must be canonical UUIDs, device IDs are bounded, the version must be 1, keys, nonces and signatures must decode to their exact sizes, and any value the database still rejects is a 422.
+  - **A wrong-length signature in a session start crashed the request with a 500**; it is a 422 now.
+  - **One message the relay refused (413) blocked every later send** from that device. Permanent refusals are dropped with a clear error; a refused session start also drops its session, so the next message starts a new one. Network errors, 5xx and 429 are still retried.
+  - **Acknowledging another device's message answered 403, a missing one 404**, so callers could probe which IDs exist. Both are 404 now; the attempt is still audited.
+  - **A frame that was not JSON after WebSocket login crashed the handler.** It closes the socket with 1008 now.
+  - **Three async handlers ran database calls on the event loop**, so one slow query stalled every request and socket on the process (an unrelated health check waited 0.51 s). The database work runs in worker threads; sending moved to `api/messages.py` and registration to `api/devices.py`.
 - Found by an independent review of this phase and fixed, each with a regression test or check:
   - Malformed JSON reached FastAPI's parser before the invite gate, unaudited and without the rate limit. The register route now reads its body after the gate.
   - A hint to a socket that had just disconnected turned a successful send into a 500.
@@ -27,7 +35,7 @@
 - `/readyz`, JSON logs with request IDs, audit events mirrored to the log, no-store and nosniff headers, a request-body limit, and an hourly in-process retention purge.
 - Secrets can be read from files (`*_FILE`); `repr(Settings)` hides them.
 - The deployment: a hardened Alpine image built from hash-pinned wheels; a Compose stack (Caddy with TLS 1.3 and hybrid post-quantum key exchange, the relay, PostgreSQL 17) with internal networks and read-only containers; host scripts for deploy, secrets, backup, restore and operator commands; systemd units; Terraform for AWS. (ADR-012)
-- `scripts/smoke_test.py` (57 end-to-end checks against a live relay: every endpoint, with its main error responses) and `deploy/rehearse.sh` (the production stack locally, with isolation, restore and leak gates).
+- `scripts/smoke_test.py` (61 end-to-end checks against a live relay: every endpoint, with its main error responses) and `deploy/rehearse.sh` (the production stack locally, with isolation, restore and leak gates).
 - CI: the tests on PostgreSQL, coverage, image and IaC scans, the rehearsal, Terraform and ShellCheck. A release workflow that scans, then signs, with SBOM and provenance. CodeQL. Dependabot with a cooldown. Every action is SHA-pinned.
 - `docs/DEPLOYMENT.md`, `docs/HANDS_ON_LAB.md`, ADRs 012–014, deployment sections in the threat model and claims.
 

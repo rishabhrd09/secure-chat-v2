@@ -25,6 +25,21 @@ class InviteRequired(RuntimeError):
     """The relay is invite-only and refused the registration (HTTP 403)."""
 
 
+# Answers that will not change if the same request is sent again.
+PERMANENT_REFUSALS = frozenset({400, 404, 409, 413, 422})
+
+
+class RelayRefused(RuntimeError):
+    """The relay refused a request for good (malformed, too large, conflicting).
+
+    Retrying cannot help, unlike a network error, a 5xx or a 429.
+    """
+
+    def __init__(self, status_code: int, detail: str) -> None:
+        super().__init__(f"relay refused the request ({status_code}): {detail}")
+        self.status_code = status_code
+
+
 def require_secure_transport(server_url: str) -> None:
     """Bearer tokens only travel over HTTPS; plain HTTP is allowed for localhost only."""
     parts = urlsplit(server_url)
@@ -134,6 +149,8 @@ class RelayClient:
 def _raise(response: httpx.Response) -> None:
     if response.status_code == 410:
         raise DeviceRevoked(f"relay reports the device has been revoked: {_detail(response)}")
+    if response.status_code in PERMANENT_REFUSALS:
+        raise RelayRefused(response.status_code, _detail(response))
     try:
         response.raise_for_status()
     except httpx.HTTPStatusError as exc:

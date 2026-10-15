@@ -127,3 +127,18 @@ def test_one_device_cannot_hold_unlimited_sockets(client: TestClient):
             with pytest.raises(WebSocketDisconnect) as closed:
                 extra.receive_json()
     assert closed.value.code == 1008
+
+
+@pytest.mark.parametrize("frame", ["not json", b"\x00\x01binary"])
+def test_a_malformed_frame_after_login_closes_the_socket(client: TestClient, frame):
+    token = _register(client, IdentityKeyPair.generate("alice-device"))
+    with client.websocket_connect("/v1/ws", headers=ORIGIN) as websocket:
+        websocket.send_json({"type": "auth", "ticket": _ticket(client, token)})
+        assert websocket.receive_json()["type"] == "ready"
+        if isinstance(frame, bytes):
+            websocket.send_bytes(frame)
+        else:
+            websocket.send_text(frame)
+        with pytest.raises(WebSocketDisconnect) as closed:
+            websocket.receive_json()
+    assert closed.value.code == 1008

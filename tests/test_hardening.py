@@ -5,12 +5,13 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import threading
 import time
 
 import pytest
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
-from sqlalchemy import select, text
+from sqlalchemy import event, select, text
 from sqlalchemy.exc import IntegrityError, OperationalError
 from starlette.websockets import WebSocketDisconnect
 
@@ -345,3 +346,55 @@ def test_postgres_connections_fail_fast(monkeypatch):
     assert captured["connect_args"] == {"connect_timeout": 5}
     assert captured["pool_pre_ping"] is True
     assert captured["hide_parameters"] is True
+
+
+@pytest.mark.parametrize(
+    ("operation", "slow_statement"),
+    [
+        ("register", "INSERT INTO devices"),
+        ("send", "INSERT INTO encrypted_messages"),
+        ("revoke", "UPDATE devices"),
+    ],
+)
+def test_a_slow_database_call_does_not_stall_other_requests(
+    make_settings, operation, slow_statement
+):
+    # Measured before the fix: an unrelated /healthz waited 270 ms behind one slow
+    # database call, because async handlers ran their database work on the event loop.
+    with TestClient(create_app(make_settings())) as client:
+        alice = IdentityKeyPair.generate("alice-device")
+        bob = IdentityKeyPair.generate("bob-device")
+        tokens = [
+            client.post("/v1/devices/register", json=key.public_bundle().as_dict()).json()[
+                "bearer_token"
+            ]
+            for key in (alice, bob)
+        ]
+        reached = threading.Event()
+
+        def slow(_conn, _cursor, statement, *_args):
+            if statement.lstrip().upper().startswith(slow_statement.upper()):
+                reached.set()
+                time.sleep(0.5)
+
+        engine = client.app.state.session_factory.kw["bind"]
+        event.listen(engine, "before_cursor_execute", slow)
+
+        def operate() -> None:
+            if operation == "register":
+                client.post("/v1/devices/register", json=_bundle("carol-device"))
+            elif operation == "send":
+                envelope = SessionState.initiate(alice, bob.public_bundle()).encrypt(b"x")
+                client.post("/v1/messages", headers=_auth(tokens[0]), json=envelope.as_dict())
+            else:
+                client.post("/v1/devices/me/revoke", headers=_auth(tokens[1]))
+
+        worker = threading.Thread(target=operate)
+        worker.start()
+        assert reached.wait(5)
+        started = time.perf_counter()
+        assert client.get("/healthz").status_code == 200
+        waited = time.perf_counter() - started
+        worker.join()
+        event.remove(engine, "before_cursor_execute", slow)
+    assert waited < 0.25, f"/healthz waited {waited:.2f} s behind a slow database call"

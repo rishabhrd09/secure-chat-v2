@@ -10,11 +10,11 @@ Revocation now has two paths, both through one function:
 
 Revoking a device:
 - makes its bearer token fail immediately;
-- closes its open WebSockets (self path);
+- closes its open WebSockets (self path) and forgets its WebSocket tickets; whichever path revoked it, a ticket it still holds is refused, because the relay checks the database when a ticket is used;
 - purges ciphertext still queued for it (disposition `recipient_revoked`);
 - writes an audit event (`self:<reason>` or `operator:<reason>`);
 - reserves the device ID permanently, so it cannot be registered again by anyone.
 
 The bundle lookup and sends to that device return **410 Gone**, so peers can tell "revoked" from "unknown". The client records revoked peers, drops their sessions, refuses to send to them, and drops outbox envelopes addressed to them. Messages a revoked device had already queued are quarantined as `sender_revoked` rather than shown, because revocation may mean the device was compromised.
 
-Limits: without user accounts, the operator path is the only way to revoke a device you no longer hold. Account-based revocation and new-device alerts are planned for the identity phase. Revocation status is public, which is acceptable because device IDs and bundles already are.
+Limits: without user accounts, the operator path is the only way to revoke a device you no longer hold. The operator CLI runs in another process, so it cannot close a socket the device already has open. That socket receives nothing further (sends to a revoked device are refused), and the device cannot reconnect; closing it at once needs shared state between processes (Postgres `LISTEN/NOTIFY` or Redis), planned with horizontal scaling. Account-based revocation and new-device alerts are planned for the identity phase. Revocation status is public, which is acceptable because device IDs and bundles already are.

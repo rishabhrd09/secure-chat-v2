@@ -36,6 +36,15 @@ class TicketStore:
             ticket = self._tickets.pop(value, None)
         return None if ticket is None else ticket.device_id
 
+    def discard_device(self, device_id: str) -> None:
+        """Forget every ticket a device holds, for example when it is revoked."""
+        with self._lock:
+            held = [
+                value for value, held_by in self._tickets.items() if held_by.device_id == device_id
+            ]
+            for value in held:
+                del self._tickets[value]
+
     def _discard_expired_locked(self) -> None:
         now = time.monotonic()
         expired = [value for value, ticket in self._tickets.items() if ticket.expires_at <= now]

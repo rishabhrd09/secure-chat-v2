@@ -119,7 +119,7 @@ A candidate receive state is computed first. It is committed only after AES-GCM 
 | `GET` | `/v1/devices/{id}/bundle` | retrieve public identity material (needs a device token) |
 | `POST` | `/v1/messages` | queue one opaque envelope |
 | `GET` | `/v1/messages/inbox` | fetch unacknowledged envelopes for authenticated device |
-| `POST` | `/v1/messages/{id}/ack` | acknowledge an envelope addressed to that device, optionally as `rejected` with a reason; purges its content |
+| `POST` | `/v1/messages/{id}/ack` | acknowledge an envelope addressed to that device, optionally as `rejected` with a reason; purges its content. Another device's message is a 404, like a missing one |
 | `POST` | `/v1/devices/me/revoke` | permanently revoke the calling device (v2) |
 | `POST` | `/v1/ws-ticket` | create a single-use real-time connection ticket |
 | `WSS` | `/v1/ws` | after a first-frame `{"type": "auth", "ticket": ...}`, receive `message_available` notifications |

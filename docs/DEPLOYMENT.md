@@ -87,7 +87,7 @@ Guardrails:
 ./deploy/rehearse.sh
 ```
 
-This builds the image and starts the production stack on your machine. Caddy signs certificates with its own local CA instead of Let's Encrypt. The script then runs 57 end-to-end checks through Caddy (every endpoint, with its main error responses), checks isolation and database privileges, runs a backup-and-restore drill, and fails if any secret or bearer token appears in any log. If it passes here, the stack is right; what is left is AWS and DNS. `./deploy/rehearse.sh down` removes it.
+This builds the image and starts the production stack on your machine. Caddy signs certificates with its own local CA instead of Let's Encrypt. The script then runs 61 end-to-end checks through Caddy (every endpoint, with its main error responses), checks isolation and database privileges, runs a backup-and-restore drill, and fails if any secret or bearer token appears in any log. If it passes here, the stack is right; what is left is AWS and DNS. `./deploy/rehearse.sh down` removes it.
 
 ## Step 2: create the infrastructure (first apply)
 
@@ -154,7 +154,7 @@ export SECURE_CHAT_INVITE_TOKEN="$(eval "$(terraform -chdir=deploy/terraform out
 .venv/bin/python scripts/smoke_test.py --url https://yourname.duckdns.org
 ```
 
-These are the same 57 checks as the rehearsal, now over the internet with a Let's Encrypt certificate. They register three throwaway devices and revoke them all. Run them at most once a minute: they use 8 of the 10 registrations an IP may make per minute (they wait and retry if they hit the limit). Two optional outside opinions: [SSL Labs](https://www.ssllabs.com/ssltest/) for the TLS configuration, and [securityheaders.com](https://securityheaders.com/) for the headers.
+These are the same 61 checks as the rehearsal, now over the internet with a Let's Encrypt certificate. They register three throwaway devices and revoke them all. Run them at most once a minute: they use 8 of the 10 registrations an IP may make per minute (they wait and retry if they hit the limit). Two optional outside opinions: [SSL Labs](https://www.ssllabs.com/ssltest/) for the TLS configuration, and [securityheaders.com](https://securityheaders.com/) for the headers.
 
 To check the post-quantum key exchange yourself (Homebrew's OpenSSL is 3.5 or newer):
 

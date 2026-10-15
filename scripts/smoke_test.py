@@ -324,6 +324,7 @@ def main(argv: list[str] | None = None) -> int:
             ),
             404,
         )
+        carol_ticket = ticket_for(carol_token)
         revoked = http.post(
             f"{base}/v1/devices/me/revoke", headers=bearer(carol_token), json={"reason": "retired"}
         )
@@ -339,6 +340,11 @@ def main(argv: list[str] | None = None) -> int:
             ),
             410,
         )
+        with connect(ws_url, origin=origin, ssl=tls_context(), open_timeout=10) as websocket:
+            websocket.send(json.dumps({"type": "auth", "ticket": carol_ticket}))
+            checks.check(
+                "a ticket issued before revocation opens no socket", *closed_by_policy(websocket)
+            )
         checks.status(
             "a revoked device's token is 401",
             http.get(f"{base}/v1/messages/inbox", headers=bearer(carol_token)),
@@ -357,6 +363,22 @@ def main(argv: list[str] | None = None) -> int:
                 f"{ws_url}?ticket={ticket_for(bob.bearer_token)}", origin=origin
             ),
         )
+
+        def refused_and_dropped() -> str:
+            try:
+                with quiet():
+                    cli.send_message(
+                        alice, alice_store, bob.identity.device_id, "x" * (130 * 1024), http=http
+                    )
+            except RuntimeError as exc:
+                if "413" not in str(exc):
+                    raise
+                if alice.outbox:
+                    raise AssertionError("the refused message is still queued") from exc
+                return "413, dropped from the outbox"
+            raise AssertionError("a 130 KiB message was accepted")
+
+        checks.attempt("a message the relay refuses is dropped, not retried", refused_and_dropped)
         text = f"smoke test {suffix}"
         hint: dict[str, Any] = {}
         with open_socket(bob.bearer_token) as websocket:
@@ -405,6 +427,12 @@ def main(argv: list[str] | None = None) -> int:
             http.post(send, headers=alice_auth, json=oversized),
             413,
         )
+        huge_id = {**envelope(alice.identity, bob.identity), "client_message_id": "x" * 5000}
+        checks.status(
+            "a 5,000-character message ID is 422, not a crash",
+            http.post(send, headers=alice_auth, json=huge_id),
+            422,
+        )
         raw = envelope(alice.identity, bob.identity)
         first = http.post(send, headers=alice_auth, json=raw)
         checks.status("POST /v1/messages", first, 202)
@@ -439,9 +467,9 @@ def main(argv: list[str] | None = None) -> int:
         )
         ack = f"{base}/v1/messages/{{}}/ack"
         checks.status(
-            "acknowledging someone else's message is 403 (BOLA)",
+            "acknowledging someone else's message is 404, like a missing one (BOLA)",
             http.post(ack.format(message_id), headers=alice_auth),
-            403,
+            404,
         )
         checks.status(
             "acknowledging an unknown message is 404",
@@ -505,6 +533,10 @@ def main(argv: list[str] | None = None) -> int:
             websocket.recv(timeout=10)
             websocket.send(json.dumps({"type": "subscribe"}))
             checks.check("an unsupported action is closed", *closed_by_policy(websocket))
+        with open_socket(bob.bearer_token) as websocket:
+            websocket.recv(timeout=10)
+            websocket.send("not json")
+            checks.check("a frame that is not JSON is closed", *closed_by_policy(websocket))
 
         # -- Clean-up ----------------------------------------------------------
         print("Revocation and clean-up")
