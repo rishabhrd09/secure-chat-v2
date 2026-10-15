@@ -58,6 +58,9 @@ class Settings:
     # Whole request bodies; base64 and JSON add about a third to the ciphertext size.
     max_request_bytes: int = 256 * 1024
     inbox_page_size: int = 100
+    # A page stops adding messages at about this many bytes of encoded content (but
+    # always holds one), so a full inbox is never one huge response.
+    inbox_page_bytes: int = 1024 * 1024
     rate_limit_requests: int = 120
     rate_limit_window_seconds: int = 60
     # Registration is the only unauthenticated write, so it gets a tighter per-IP limit.
@@ -82,6 +85,7 @@ class Settings:
             "max_ciphertext_bytes": self.max_ciphertext_bytes,
             "max_request_bytes": self.max_request_bytes,
             "inbox_page_size": self.inbox_page_size,
+            "inbox_page_bytes": self.inbox_page_bytes,
             "rate_limit_requests": self.rate_limit_requests,
             "rate_limit_window_seconds": self.rate_limit_window_seconds,
             "registration_rate_limit": self.registration_rate_limit,
@@ -216,6 +220,7 @@ ENV_VARIABLES: dict[str, tuple[str, Callable[[str], object]]] = {
     "MAX_CIPHERTEXT_BYTES": ("max_ciphertext_bytes", int),
     "MAX_REQUEST_BYTES": ("max_request_bytes", int),
     "INBOX_PAGE_SIZE": ("inbox_page_size", int),
+    "INBOX_PAGE_BYTES": ("inbox_page_bytes", int),
     "RATE_LIMIT_REQUESTS": ("rate_limit_requests", int),
     "RATE_LIMIT_WINDOW_SECONDS": ("rate_limit_window_seconds", int),
     "REGISTRATION_RATE_LIMIT": ("registration_rate_limit", int),

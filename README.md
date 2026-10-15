@@ -205,7 +205,7 @@ The client validates Bob's SAN, both sides require certificates from the private
 - invite-only registration, checked before the body is read, rate-limited and audited;
 - a members-only key directory;
 - request IDs, JSON access and audit logs without secrets; body limits for declared and chunked bodies;
-- bounded in-memory state (rate-limit windows, sockets per device, slow readers);
+- bounded in-memory state (rate-limit windows, sockets per device, slow readers), and inbox pages bounded by size;
 - migrations diffed against the models on SQLite and PostgreSQL;
 - the client refuses plain HTTP to remote hosts.
 

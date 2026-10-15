@@ -40,6 +40,7 @@
 - `docs/DEPLOYMENT.md`, `docs/HANDS_ON_LAB.md`, ADRs 012–014, deployment sections in the threat model and claims.
 
 ### Changed
+- **Inbox pages are bounded by size:** a page stops at about 1 MiB of encoded content (`SECURE_CHAT_INBOX_PAGE_BYTES`) but always holds one message. Before, a full page of 100 maximum-size messages was about 17 MB in one response. Sizes are read first, so messages that do not fit are never loaded.
 - **The audit log is append-only** (migration 0002): a trigger refuses `UPDATE` and `DELETE` on `audit_events` for every role, and the rehearsal checks that the relay's role cannot rewrite it. Message and audit IDs are 64-bit on PostgreSQL, matching the API; they were 32-bit and would have run out at about 2.1 billion.
 - **The relay is split into routers** (`api/routers/`: health, devices, messages, notifications); `create_app` only assembles the app. The database session is a FastAPI dependency, opened only for routes that use it and closed in a worker thread, and the edge middleware is pure ASGI. A test shows a slow rollback on close does not stall other requests.
 - Each setting's default is written once, on `Settings`; `ENV_VARIABLES` maps the `SECURE_CHAT_*` variables to settings. Before, `from_env` repeated every default, so changing one on `Settings` would not have reached a relay configured from the environment.

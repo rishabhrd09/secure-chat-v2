@@ -103,8 +103,16 @@ def make_settings(database_url: str) -> Callable[..., Settings]:
 
 
 @pytest.fixture
-def relay(make_settings: Callable[..., Settings], database_url: str) -> Iterator[Relay]:
-    app = create_app(make_settings())
+def relay_settings() -> dict[str, Any]:
+    """Overrides for the relay fixture; a test changes them by parametrizing this name."""
+    return {}
+
+
+@pytest.fixture
+def relay(
+    make_settings: Callable[..., Settings], database_url: str, relay_settings: dict[str, Any]
+) -> Iterator[Relay]:
+    app = create_app(make_settings(**relay_settings))
     with TestClient(app) as http:
         yield Relay(app=app, http=http, database_url=database_url)
 

@@ -201,6 +201,40 @@ def test_session_init_must_match_its_envelope(client: TestClient, pair, mismatch
     assert response.status_code == 422
 
 
+@pytest.mark.parametrize(
+    ("page_bytes", "expected_pages"),
+    [
+        (100_000, [[0, 1], [2, 3]]),
+        # A message larger than the budget still gets a page of its own.
+        (10_000, [[0], [1], [2], [3]]),
+    ],
+)
+def test_inbox_pages_are_capped_by_size(make_settings, page_bytes, expected_pages):
+    with TestClient(create_app(make_settings(inbox_page_bytes=page_bytes))) as client:
+        alice = IdentityKeyPair.generate("alice-device")
+        bob = IdentityKeyPair.generate("bob-device")
+        alice_headers = auth(register(client, alice))
+        bob_headers = auth(register(client, bob))
+        session = SessionState.initiate(alice, bob.public_bundle())
+        sent = []
+        for index in range(4):
+            # About 40 KB once encrypted and base64-encoded.
+            envelope = session.encrypt(bytes([index]) * 30_000)
+            response = client.post("/v1/messages", headers=alice_headers, json=envelope.as_dict())
+            sent.append(response.json()["message_id"])
+        pages: list[list[int]] = []
+        cursor = 0
+        while True:
+            page = client.get(
+                "/v1/messages/inbox", headers=bob_headers, params={"cursor": cursor, "limit": 100}
+            ).json()
+            if not page["messages"]:
+                break
+            pages.append([sent.index(message["message_id"]) for message in page["messages"]])
+            cursor = page["next_cursor"]
+    assert pages == expected_pages
+
+
 def test_out_of_range_message_ids_are_rejected(client: TestClient, pair):
     _, _, alice_token, _ = pair
     huge = 10**30

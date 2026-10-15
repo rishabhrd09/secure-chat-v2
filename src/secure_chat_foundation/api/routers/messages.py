@@ -5,12 +5,12 @@ from __future__ import annotations
 from typing import Annotated
 
 from fastapi import APIRouter, Body, HTTPException, Path, Query, Request
-from sqlalchemy import select
 from starlette.concurrency import run_in_threadpool
 
 from ..audit import record_audit
 from ..delivery import accept_message
 from ..dependencies import CurrentDevice, Db, check_rate, connections_of, settings_of
+from ..inbox import inbox_page
 from ..models import EncryptedMessage, utc_now
 from ..retention import purge_content
 from ..schemas import (
@@ -63,21 +63,15 @@ def inbox(
     limit: InboxLimit = 50,
 ) -> InboxResponse:
     check_rate(request, f"inbox:{device.id}")
-    rows = list(
-        session.scalars(
-            select(EncryptedMessage)
-            .where(
-                EncryptedMessage.recipient_device_id == device.id,
-                EncryptedMessage.acknowledged_at.is_(None),
-                EncryptedMessage.purged_at.is_(None),
-                EncryptedMessage.id > cursor,
-            )
-            .order_by(EncryptedMessage.id)
-            .limit(min(limit, settings_of(request).inbox_page_size))
-        )
+    settings = settings_of(request)
+    rows, next_cursor = inbox_page(
+        session,
+        device.id,
+        cursor=cursor,
+        limit=min(limit, settings.inbox_page_size),
+        max_bytes=settings.inbox_page_bytes,
     )
     messages = [StoredEnvelopeResponse.from_row(row) for row in rows]
-    next_cursor = rows[-1].id if rows else cursor
     return InboxResponse(messages=messages, next_cursor=next_cursor)
 
 
