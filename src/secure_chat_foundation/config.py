@@ -10,10 +10,10 @@ from __future__ import annotations
 
 import ipaddress
 import os
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Literal, cast
+from typing import Any, Literal
 from urllib.parse import urlsplit
 
 from sqlalchemy.engine import make_url
@@ -145,46 +145,19 @@ class Settings:
 
     @classmethod
     def from_env(cls, environ: Mapping[str, str] | None = None) -> Settings:
+        """Read ``SECURE_CHAT_*`` variables; an unset one keeps the default above."""
         env = os.environ if environ is None else environ
-
-        def get(name: str, default: str) -> str:
-            return env.get(f"SECURE_CHAT_{name}", default)
-
-        database_url = get("DATABASE_URL", "sqlite:///./secure_chat.db")
+        values: dict[str, Any] = {
+            field_name: parse(env[f"SECURE_CHAT_{name}"])
+            for name, (field_name, parse) in ENV_VARIABLES.items()
+            if f"SECURE_CHAT_{name}" in env
+        }
+        values["invite_token"] = _read_secret(env, "SECURE_CHAT_INVITE_TOKEN")
         password = _read_secret(env, "SECURE_CHAT_DATABASE_PASSWORD", file_only=True)
         if password is not None:
-            database_url = (
-                make_url(database_url).set(password=password).render_as_string(hide_password=False)
-            )
-        origins = tuple(
-            origin.strip()
-            for origin in get("ALLOWED_ORIGINS", "http://localhost:8000").split(",")
-            if origin.strip()
-        )
-        return cls(
-            environment=cast(Environment, get("ENV", "development").strip().lower()),
-            host=get("HOST", "127.0.0.1"),
-            port=int(get("PORT", "8000")),
-            database_url=database_url,
-            auto_migrate=_optional_bool(env.get("SECURE_CHAT_AUTO_MIGRATE")),
-            allowed_origins=origins,
-            invite_token=_read_secret(env, "SECURE_CHAT_INVITE_TOKEN"),
-            forwarded_allow_ips=env.get("SECURE_CHAT_FORWARDED_ALLOW_IPS") or None,
-            enable_docs=_optional_bool(env.get("SECURE_CHAT_ENABLE_DOCS")),
-            log_format=cast(LogFormat, get("LOG_FORMAT", "text").strip().lower()),
-            log_level=get("LOG_LEVEL", "INFO").strip().upper(),
-            websocket_ticket_ttl_seconds=int(get("WS_TICKET_TTL", "60")),
-            websocket_auth_timeout_seconds=float(get("WS_AUTH_TIMEOUT", "5")),
-            max_ciphertext_bytes=int(get("MAX_CIPHERTEXT_BYTES", str(128 * 1024))),
-            max_request_bytes=int(get("MAX_REQUEST_BYTES", str(256 * 1024))),
-            inbox_page_size=int(get("INBOX_PAGE_SIZE", "100")),
-            rate_limit_requests=int(get("RATE_LIMIT_REQUESTS", "120")),
-            rate_limit_window_seconds=int(get("RATE_LIMIT_WINDOW_SECONDS", "60")),
-            registration_rate_limit=int(get("REGISTRATION_RATE_LIMIT", "10")),
-            undelivered_ttl_days=int(get("UNDELIVERED_TTL_DAYS", "30")),
-            tombstone_ttl_days=int(get("TOMBSTONE_TTL_DAYS", "90")),
-            purge_interval_seconds=int(get("PURGE_INTERVAL_SECONDS", "3600")),
-        )
+            url = make_url(values.get("database_url", cls.database_url)).set(password=password)
+            values["database_url"] = url.render_as_string(hide_password=False)
+        return cls(**values)
 
 
 def _proxy_problems(forwarded_allow_ips: str | None) -> list[str]:
@@ -210,8 +183,8 @@ def _proxy_problems(forwarded_allow_ips: str | None) -> list[str]:
     return problems
 
 
-def _optional_bool(value: str | None) -> bool | None:
-    if value is None or not value.strip():
+def _optional_bool(value: str) -> bool | None:
+    if not value.strip():
         return None
     lowered = value.strip().lower()
     if lowered in _TRUE:
@@ -219,6 +192,37 @@ def _optional_bool(value: str | None) -> bool | None:
     if lowered in _FALSE:
         return False
     raise ValueError(f"expected a boolean, got {value!r}")
+
+
+def _origins(value: str) -> tuple[str, ...]:
+    return tuple(origin.strip() for origin in value.split(",") if origin.strip())
+
+
+# SECURE_CHAT_<name>: the setting it sets, and how to parse it. The two secrets are not
+# here: _read_secret reads them, so they can also come from a file (<name>_FILE).
+ENV_VARIABLES: dict[str, tuple[str, Callable[[str], object]]] = {
+    "ENV": ("environment", lambda value: value.strip().lower()),
+    "HOST": ("host", str),
+    "PORT": ("port", int),
+    "DATABASE_URL": ("database_url", str),
+    "AUTO_MIGRATE": ("auto_migrate", _optional_bool),
+    "ALLOWED_ORIGINS": ("allowed_origins", _origins),
+    "FORWARDED_ALLOW_IPS": ("forwarded_allow_ips", lambda value: value or None),
+    "ENABLE_DOCS": ("enable_docs", _optional_bool),
+    "LOG_FORMAT": ("log_format", lambda value: value.strip().lower()),
+    "LOG_LEVEL": ("log_level", lambda value: value.strip().upper()),
+    "WS_TICKET_TTL": ("websocket_ticket_ttl_seconds", int),
+    "WS_AUTH_TIMEOUT": ("websocket_auth_timeout_seconds", float),
+    "MAX_CIPHERTEXT_BYTES": ("max_ciphertext_bytes", int),
+    "MAX_REQUEST_BYTES": ("max_request_bytes", int),
+    "INBOX_PAGE_SIZE": ("inbox_page_size", int),
+    "RATE_LIMIT_REQUESTS": ("rate_limit_requests", int),
+    "RATE_LIMIT_WINDOW_SECONDS": ("rate_limit_window_seconds", int),
+    "REGISTRATION_RATE_LIMIT": ("registration_rate_limit", int),
+    "UNDELIVERED_TTL_DAYS": ("undelivered_ttl_days", int),
+    "TOMBSTONE_TTL_DAYS": ("tombstone_ttl_days", int),
+    "PURGE_INTERVAL_SECONDS": ("purge_interval_seconds", int),
+}
 
 
 def _read_secret(env: Mapping[str, str], name: str, *, file_only: bool = False) -> str | None:

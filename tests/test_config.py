@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+from dataclasses import fields
+
 import pytest
 from sqlalchemy.engine import make_url
 
-from secure_chat_foundation.config import InsecureConfiguration, Settings
+from secure_chat_foundation.config import ENV_VARIABLES, InsecureConfiguration, Settings
 
 GOOD_TOKEN = "t" * 43
 PASSWORD = "p@ss:word/with#specials"
@@ -146,3 +148,14 @@ def test_from_env_reads_the_deployment_settings():
     assert settings.migrate_on_startup is False
     assert settings.docs_enabled is True
     assert settings.allowed_origins == ("https://a.example", "https://b.example")
+
+
+def test_unset_variables_keep_the_defaults():
+    # Every default is written once, on the dataclass: from_env must not repeat them.
+    assert Settings.from_env({}) == Settings()
+
+
+def test_every_setting_can_come_from_the_environment():
+    from_variables = {field_name for field_name, _parse in ENV_VARIABLES.values()}
+    secrets = {"invite_token"}
+    assert from_variables | secrets == {setting.name for setting in fields(Settings)}

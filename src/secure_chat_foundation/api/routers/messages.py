@@ -20,7 +20,6 @@ from ..schemas import (
     MessageAcceptedResponse,
     MessageCreateRequest,
     StoredEnvelopeResponse,
-    envelope_payload_from_row,
 )
 
 # IDs fit in a signed 64-bit integer; anything larger is a validation error, not a crash.
@@ -77,7 +76,7 @@ def inbox(
             .limit(min(limit, settings_of(request).inbox_page_size))
         )
     )
-    messages = [StoredEnvelopeResponse(**envelope_payload_from_row(row)) for row in rows]
+    messages = [StoredEnvelopeResponse.from_row(row) for row in rows]
     next_cursor = rows[-1].id if rows else cursor
     return InboxResponse(messages=messages, next_cursor=next_cursor)
 

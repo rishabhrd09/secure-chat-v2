@@ -8,7 +8,7 @@ authentication failures) without the relay ever seeing plaintext.
 
 from __future__ import annotations
 
-from typing import Literal, get_args
+from typing import Literal
 
 Disposition = Literal["delivered", "rejected"]
 
@@ -22,5 +22,3 @@ RejectReason = Literal[
     "skip_limit",
     "sender_revoked",
 ]
-
-REJECT_REASONS: tuple[str, ...] = get_args(RejectReason)

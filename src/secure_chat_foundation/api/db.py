@@ -7,7 +7,6 @@ can connect as a role without DDL rights. Development migrates on startup.
 
 from __future__ import annotations
 
-from collections.abc import Generator
 from typing import Any
 
 from alembic import command
@@ -106,14 +105,6 @@ def initialise_database(engine: Engine, *, auto_migrate: bool = True) -> None:
 
 def _has_relay_tables(connection: Connection) -> bool:
     return bool(set(inspect(connection).get_table_names()) & set(Base.metadata.tables))
-
-
-def session_dependency(factory: sessionmaker[Session]) -> Generator[Session, None, None]:
-    session = factory()
-    try:
-        yield session
-    finally:
-        session.close()
 
 
 def ping(session: Session) -> Any:

@@ -6,14 +6,16 @@ import hashlib
 import json
 import re
 from datetime import datetime
-from typing import Annotated, Any, Literal
+from typing import Annotated, Literal
 
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from secure_chat_foundation.crypto.encoding import EncodingError, b64decode
 from secure_chat_foundation.crypto.identity import PublicBundle
-from secure_chat_foundation.crypto.session import EncryptedEnvelope, SessionInit
+from secure_chat_foundation.crypto.session import EncryptedEnvelope
 from secure_chat_foundation.dispositions import Disposition, RejectReason
+
+from .models import EncryptedMessage
 
 DEVICE_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{2,63}$")
 # Canonical lowercase UUID text, exactly as clients generate it. The value is bound
@@ -87,9 +89,6 @@ class SessionInitPayload(StrictModel):
     ephemeral_public_key_b64: Key32
     signature_b64: Signature64
 
-    def as_session_init(self) -> SessionInit:
-        return SessionInit.from_dict(self.model_dump())
-
 
 class MessageCreateRequest(StrictModel):
     version: Literal[1] = 1
@@ -125,6 +124,31 @@ class MessageAcceptedResponse(StrictModel):
 class StoredEnvelopeResponse(MessageCreateRequest):
     message_id: int
     created_at: datetime
+
+    @classmethod
+    def from_row(cls, row: EncryptedMessage) -> StoredEnvelopeResponse:
+        """A queued envelope as its recipient fetches it.
+
+        The columns are wider than the model (any version, nullable content), so the
+        row is validated rather than trusted: a purged row cannot be served.
+        """
+        return cls.model_validate(
+            {
+                "message_id": row.id,
+                "version": row.version,
+                "client_message_id": row.client_message_id,
+                "session_id": row.session_id,
+                "sender_device_id": row.sender_device_id,
+                "recipient_device_id": row.recipient_device_id,
+                "message_number": row.message_number,
+                "nonce_b64": row.nonce_b64,
+                "ciphertext_b64": row.ciphertext_b64,
+                "session_init": (
+                    json.loads(row.session_init_json) if row.session_init_json else None
+                ),
+                "created_at": row.created_at,
+            }
+        )
 
 
 class InboxResponse(StrictModel):
@@ -167,31 +191,9 @@ class WebSocketTicketResponse(StrictModel):
     expires_in_seconds: int
 
 
-class ErrorResponse(StrictModel):
-    detail: str
-
-
 def envelope_digest(payload: MessageCreateRequest) -> str:
     """SHA-256 over the canonical envelope, used for idempotent retries."""
     canonical = json.dumps(
         payload.model_dump(exclude_none=True), sort_keys=True, separators=(",", ":")
     )
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
-
-
-def envelope_payload_from_row(row: Any) -> dict[str, Any]:
-    body: dict[str, Any] = {
-        "message_id": row.id,
-        "version": row.version,
-        "client_message_id": row.client_message_id,
-        "session_id": row.session_id,
-        "sender_device_id": row.sender_device_id,
-        "recipient_device_id": row.recipient_device_id,
-        "message_number": row.message_number,
-        "nonce_b64": row.nonce_b64,
-        "ciphertext_b64": row.ciphertext_b64,
-        "created_at": row.created_at,
-    }
-    if row.session_init_json:
-        body["session_init"] = json.loads(row.session_init_json)
-    return body
