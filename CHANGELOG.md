@@ -36,7 +36,7 @@
 - Secrets can be read from files (`*_FILE`); `repr(Settings)` hides them.
 - The deployment: a hardened Alpine image built from hash-pinned wheels; a Compose stack (Caddy with TLS 1.3 and hybrid post-quantum key exchange, the relay, PostgreSQL 17) with internal networks and read-only containers; host scripts for deploy, secrets, backup, restore and operator commands; systemd units; Terraform for AWS. (ADR-012)
 - `scripts/smoke_test.py` (61 end-to-end checks against a live relay: every endpoint, with its main error responses) and `deploy/rehearse.sh` (the production stack locally, with isolation, restore and leak gates).
-- CI: the tests on PostgreSQL, coverage, image and IaC scans, the rehearsal, Terraform and ShellCheck. A release workflow that scans, then signs, with SBOM and provenance. CodeQL. Dependabot with a cooldown. Every action is SHA-pinned.
+- CI: the tests on PostgreSQL, coverage, image and IaC scans, the rehearsal, Terraform and ShellCheck. A secret scan of every commit (gitleaks), which fails if git refused the checkout and nothing was scanned. A complexity limit (mccabe, 10). A release workflow that scans, then signs, with SBOM and provenance. CodeQL. Dependabot with a cooldown. Every action is SHA-pinned.
 - `docs/DEPLOYMENT.md`, `docs/HANDS_ON_LAB.md`, ADRs 012–014, deployment sections in the threat model and claims.
 
 ### Changed

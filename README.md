@@ -16,6 +16,8 @@ An end-to-end-encrypted messaging relay and client in Python, built and secured 
 | Alembic migrations, and a relay database role that cannot change the schema | `tests/test_migrations.py` (SQLite and PostgreSQL), rehearsal gate, [ADR-014](docs/adr/014-migrations-and-least-privilege-database-roles.md) |
 | The relay has no route to the internet, a read-only root and no capabilities; no SSH on the host | Rehearsal gate, `deploy/terraform/`, [ADR-012](docs/adr/012-single-host-aws-deployment.md) |
 | No secret or bearer token in any log | Rehearsal gate (it caught Caddy logging the invite header) |
+| No secret in any commit | gitleaks over the whole history in CI; it fails if it scans nothing |
+| No function too complex to review | Ruff's mccabe check (at most 10 paths per function) in CI |
 | Verified backups, and a restore drill | `deploy/rehearse.sh` |
 | Hash-locked, digest-pinned, scanned and signed images; SHA-pinned actions | `.github/workflows/` |
 

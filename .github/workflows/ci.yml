@@ -123,6 +123,33 @@ jobs:
       - if: always()
         run: ./deploy/rehearse.sh down
 
+  secrets:
+    name: Secret scan of every commit
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: No secret in any commit (gitleaks; reviewed false positives in .gitleaksignore)
+        env:
+          # Pinned by digest; Dependabot does not track images used in scripts.
+          GITLEAKS_IMAGE: zricethezav/gitleaks@sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f # v8.30.1
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse --is-shallow-repository)" = false
+          # git will not read a checkout owned by another user, and gitleaks then
+          # reports "0 commits scanned, no leaks found": trust the mount, then check.
+          docker run --rm -e GIT_CONFIG_COUNT=1 -e GIT_CONFIG_KEY_0=safe.directory \
+            -e GIT_CONFIG_VALUE_0=/repo -v "$PWD:/repo:ro" "$GITLEAKS_IMAGE" \
+            git /repo --redact --no-banner --no-color 2>&1 | tee "$RUNNER_TEMP/gitleaks.log"
+          scanned=$(sed -n 's/.* \([0-9][0-9]*\) commits scanned.*/\1/p' "$RUNNER_TEMP/gitleaks.log")
+          if [ "${scanned:-0}" -eq 0 ]; then
+            echo "gitleaks scanned no commits" >&2
+            exit 1
+          fi
+
   infrastructure:
     name: Terraform and shell scripts
     runs-on: ubuntu-24.04
