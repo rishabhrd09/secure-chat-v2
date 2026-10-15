@@ -50,6 +50,9 @@ from secure_chat_foundation.wire import INVITE_TOKEN_HEADER
 SMOKE_KDF = KdfParams(time_cost=1, memory_cost_kib=8 * 1024, parallelism=1)
 # The relay allows 128 KiB of ciphertext; this is just over, but under the edge's body limit.
 OVERSIZED_CIPHERTEXT = 129 * 1024
+# Generous on purpose: the checks are about how the relay answers, not how fast a socket
+# opens, and the rehearsal once saw one connection stall for 10 s before reaching Caddy.
+OPEN_TIMEOUT_SECONDS = 30
 T = TypeVar("T")
 
 
@@ -140,7 +143,7 @@ def refused_before_upgrade(url: str, *, origin: Origin) -> tuple[bool, str]:
     that does not authenticate within its timeout.
     """
     try:
-        with connect(url, origin=origin, ssl=tls_context(), open_timeout=10):
+        with connect(url, origin=origin, ssl=tls_context(), open_timeout=OPEN_TIMEOUT_SECONDS):
             return False, "upgrade accepted"
     except InvalidStatus as exc:
         return exc.response.status_code == 403, f"HTTP {exc.response.status_code}"
@@ -174,7 +177,9 @@ class Relay:
         return str(response.json()["ticket"])
 
     def connect(self) -> ClientConnection:
-        return connect(self.ws_url, origin=self.origin, ssl=tls_context(), open_timeout=10)
+        return connect(
+            self.ws_url, origin=self.origin, ssl=tls_context(), open_timeout=OPEN_TIMEOUT_SECONDS
+        )
 
     @contextlib.contextmanager
     def open_socket(self, token: str | None) -> Iterator[ClientConnection]:
