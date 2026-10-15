@@ -99,15 +99,11 @@ class IdentityKeyPair:
 
     @property
     def agreement_public_bytes(self) -> bytes:
-        return self.agreement_private_key.public_key().public_bytes(
-            Encoding.Raw, PublicFormat.Raw
-        )
+        return self.agreement_private_key.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw)
 
     @property
     def signing_public_bytes(self) -> bytes:
-        return self.signing_private_key.public_key().public_bytes(
-            Encoding.Raw, PublicFormat.Raw
-        )
+        return self.signing_private_key.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw)
 
     def public_bundle(self) -> PublicBundle:
         unsigned = PublicBundle(
@@ -157,9 +153,11 @@ def _bundle_payload(bundle: PublicBundle) -> bytes:
         "signing_public_key_b64": bundle.signing_public_key_b64,
         "version": 1,
     }
-    return PROTOCOL_LABEL + b"|bundle|" + json.dumps(
-        body, sort_keys=True, separators=(",", ":")
-    ).encode("utf-8")
+    return (
+        PROTOCOL_LABEL
+        + b"|bundle|"
+        + json.dumps(body, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    )
 
 
 def safety_number(first: PublicBundle, second: PublicBundle) -> str:

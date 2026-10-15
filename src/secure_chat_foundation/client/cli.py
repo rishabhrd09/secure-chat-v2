@@ -94,9 +94,7 @@ def build_parser() -> argparse.ArgumentParser:
     send_parser.add_argument("message")
     send_parser.add_argument("--accept-key-change", action="store_true")
 
-    subparsers.add_parser(
-        "migrate-state", help="encrypt an unencrypted v1 state file in place"
-    )
+    subparsers.add_parser("migrate-state", help="encrypt an unencrypted v1 state file in place")
     subparsers.add_parser("sync", help="download, decrypt, display, and acknowledge messages")
     subparsers.add_parser("quarantine", help="list rejected messages (no content is kept)")
     revoke_parser = subparsers.add_parser(
@@ -204,9 +202,7 @@ def fetch_and_pin(
     http: httpx.Client | None = None,
 ) -> PublicBundle:
     if peer_device_id in state.revoked_peers:
-        raise PeerRevoked(
-            f"peer {peer_device_id} has been revoked; do not send to or trust it"
-        )
+        raise PeerRevoked(f"peer {peer_device_id} has been revoked; do not send to or trust it")
     client = relay_for(state, http=http)
     try:
         fetched = client.get_bundle(peer_device_id)

@@ -102,9 +102,16 @@ def test_replay_planted_by_a_malicious_relay_is_never_shown_twice(make_device, r
         replay_fields = {
             column: getattr(original, column)
             for column in (
-                "client_message_id", "version", "session_id", "sender_device_id",
-                "recipient_device_id", "message_number", "nonce_b64", "ciphertext_b64",
-                "session_init_json", "envelope_sha256",
+                "client_message_id",
+                "version",
+                "session_id",
+                "sender_device_id",
+                "recipient_device_id",
+                "message_number",
+                "nonce_b64",
+                "ciphertext_b64",
+                "session_init_json",
+                "envelope_sha256",
             )
         }
     bob.sync()
@@ -163,8 +170,13 @@ def test_quarantine_records_hold_no_message_content(make_device):
 
     record = bob.reload().quarantine[0].to_dict()
     assert set(record) == {
-        "server_message_id", "sender_device_id", "session_id", "message_number",
-        "reason", "envelope_sha256", "quarantined_at",
+        "server_message_id",
+        "sender_device_id",
+        "session_id",
+        "message_number",
+        "reason",
+        "envelope_sha256",
+        "quarantined_at",
     }
     assert str(junk["ciphertext_b64"]) not in str(record)
 
@@ -181,10 +193,19 @@ def test_a_forged_session_start_planted_by_the_relay_is_quarantined(make_device,
     with relay.app.state.session_factory() as db:
         db.add(
             EncryptedMessage(
-                **{key: envelope[key] for key in (
-                    "client_message_id", "version", "session_id", "sender_device_id",
-                    "recipient_device_id", "message_number", "nonce_b64", "ciphertext_b64",
-                )},
+                **{
+                    key: envelope[key]
+                    for key in (
+                        "client_message_id",
+                        "version",
+                        "session_id",
+                        "sender_device_id",
+                        "recipient_device_id",
+                        "message_number",
+                        "nonce_b64",
+                        "ciphertext_b64",
+                    )
+                },
                 session_init_json=json.dumps(envelope["session_init"], sort_keys=True),
                 envelope_sha256="0" * 64,
             )

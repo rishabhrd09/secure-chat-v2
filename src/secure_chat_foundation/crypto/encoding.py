@@ -22,7 +22,5 @@ def b64decode(value: str, *, expected_length: int | None = None) -> bytes:
     except (UnicodeEncodeError, binascii.Error) as exc:
         raise EncodingError("value is not valid standard Base64") from exc
     if expected_length is not None and len(decoded) != expected_length:
-        raise EncodingError(
-            f"decoded value must be {expected_length} bytes, got {len(decoded)}"
-        )
+        raise EncodingError(f"decoded value must be {expected_length} bytes, got {len(decoded)}")
     return decoded

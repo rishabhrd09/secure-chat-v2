@@ -140,9 +140,7 @@ class Settings:
             return
         problems = self.production_problems()
         if problems:
-            raise InsecureConfiguration(
-                "refusing to start in production: " + "; ".join(problems)
-            )
+            raise InsecureConfiguration("refusing to start in production: " + "; ".join(problems))
 
     @classmethod
     def from_env(cls, environ: Mapping[str, str] | None = None) -> Settings:

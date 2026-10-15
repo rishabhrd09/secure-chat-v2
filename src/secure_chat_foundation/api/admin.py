@@ -97,9 +97,7 @@ def main(argv: list[str] | None = None) -> None:
                 if device.revoked:
                     print(f"{args.device_id} was already revoked ({device.revoked_reason})")
                     return
-                purged = revoke_device(
-                    session, device, revoked_by="operator", reason=args.reason
-                )
+                purged = revoke_device(session, device, revoked_by="operator", reason=args.reason)
             print(f"revoked {args.device_id}; purged {purged} queued message(s)")
     finally:
         engine.dispose()

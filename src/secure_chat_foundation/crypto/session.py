@@ -167,19 +167,11 @@ class SessionState:
 
     @property
     def local_device_id(self) -> str:
-        return (
-            self.initiator_device_id
-            if self.role == "initiator"
-            else self.responder_device_id
-        )
+        return self.initiator_device_id if self.role == "initiator" else self.responder_device_id
 
     @property
     def peer_device_id(self) -> str:
-        return (
-            self.responder_device_id
-            if self.role == "initiator"
-            else self.initiator_device_id
-        )
+        return self.responder_device_id if self.role == "initiator" else self.initiator_device_id
 
     @classmethod
     def initiate(
@@ -209,9 +201,7 @@ class SessionState:
             signature_b64="",
         )
         signature = identity.signing_private_key.sign(_session_init_payload(unsigned))
-        session_init = SessionInit(
-            **{**unsigned.as_dict(), "signature_b64": b64encode(signature)}
-        )
+        session_init = SessionInit(**{**unsigned.as_dict(), "signature_b64": b64encode(signature)})
         shared_secret = ephemeral_private.exchange(responder_bundle.agreement_public_key)
         root_key = derive_root_key(shared_secret, chosen_session_id)
         return cls._from_root(
@@ -380,9 +370,7 @@ class SessionState:
             sending_chain=SendingChain.from_dict(dict(value["sending_chain"])),
             receiving_chain=ReceivingChain.from_dict(dict(value["receiving_chain"])),
             pending_session_init=(
-                SessionInit.from_dict(dict(pending_value))
-                if pending_value is not None
-                else None
+                SessionInit.from_dict(dict(pending_value)) if pending_value is not None else None
             ),
         )
 

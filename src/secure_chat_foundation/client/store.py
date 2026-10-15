@@ -120,9 +120,7 @@ class LocalState:
         return cls(
             identity=IdentityKeyPair.from_dict(dict(value["identity"])),
             server_url=(str(value["server_url"]) if value.get("server_url") else None),
-            bearer_token=(
-                str(value["bearer_token"]) if value.get("bearer_token") else None
-            ),
+            bearer_token=(str(value["bearer_token"]) if value.get("bearer_token") else None),
             pinned_peers={
                 device_id: PublicBundle.from_dict(dict(bundle))
                 for device_id, bundle in dict(value.get("pinned_peers", {})).items()
@@ -133,9 +131,7 @@ class LocalState:
             },
             active_session_by_peer={
                 str(peer): str(session_id)
-                for peer, session_id in dict(
-                    value.get("active_session_by_peer", {})
-                ).items()
+                for peer, session_id in dict(value.get("active_session_by_peer", {})).items()
             },
             outbox=[
                 EncryptedEnvelope.from_dict(dict(envelope))

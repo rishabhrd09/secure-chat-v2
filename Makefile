@@ -27,9 +27,10 @@ test-postgres: ## Run the tests against a throwaway PostgreSQL container
 coverage: ## Run the tests with branch coverage
 	$(EXPORT) $(PY) -m pytest -q --cov --cov-report=term
 
-lint: ## Run Ruff and mypy
+lint: ## Run Ruff (lint and format check) and mypy
 	ruff check .
-	mypy src
+	ruff format --check .
+	mypy --strict src
 
 audit: ## Run source and dependency checks
 	bandit -q -r src

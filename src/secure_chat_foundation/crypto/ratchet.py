@@ -89,9 +89,7 @@ class ReceivingChain:
 
         gap = message_number - candidate.next_message_number
         if gap > candidate.max_skip:
-            raise SkipLimitExceeded(
-                f"message gap {gap} exceeds MAX_SKIP={candidate.max_skip}"
-            )
+            raise SkipLimitExceeded(f"message gap {gap} exceeds MAX_SKIP={candidate.max_skip}")
 
         while candidate.next_message_number < message_number:
             skipped_number, skipped_key = candidate._next_key()
