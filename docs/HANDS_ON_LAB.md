@@ -31,7 +31,7 @@ R=https://localhost:8443
 .venv/bin/python -m pytest -q
 ```
 
-About 150 tests pass. Open one test per ADR, for example `tests/test_poison_messages.py` (ADR-007) and `tests/test_hardening.py` (ADR-013). Each test is written as an attack plus the expected refusal. That is the habit to copy: a security claim without a failing-then-passing test is an opinion.
+About 170 tests pass. Open one test per ADR, for example `tests/test_poison_messages.py` (ADR-007) and `tests/test_hardening.py` (ADR-013). Each test is written as an attack plus the expected refusal. That is the habit to copy: a security claim without a failing-then-passing test is an opinion.
 
 **A2. Watch one message end to end, in process.**
 
