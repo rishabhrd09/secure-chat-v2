@@ -26,34 +26,20 @@ from secure_chat_foundation.crypto.identity import IdentityKeyPair
 from secure_chat_foundation.crypto.session import SessionState
 from secure_chat_foundation.wire import INVITE_TOKEN_HEADER
 
-INVITE = "invite-" + "a" * 40
-
-
-def _bundle(device_id: str) -> dict[str, str]:
-    return IdentityKeyPair.generate(device_id).public_bundle().as_dict()
-
-
-def _auth(token: str) -> dict[str, str]:
-    return {"Authorization": f"Bearer {token}"}
-
-
-@pytest.fixture
-def invite_only(make_settings):
-    with TestClient(create_app(make_settings(invite_token=INVITE))) as client:
-        yield client
+from relay_helpers import INVITE, auth, bundle
 
 
 def test_registration_needs_the_invite_token(invite_only):
-    missing = invite_only.post("/v1/devices/register", json=_bundle("alice-device"))
+    missing = invite_only.post("/v1/devices/register", json=bundle("alice-device"))
     wrong = invite_only.post(
         "/v1/devices/register",
-        json=_bundle("alice-device"),
+        json=bundle("alice-device"),
         headers={INVITE_TOKEN_HEADER: INVITE[:-1] + "b"},
     )
     assert (missing.status_code, wrong.status_code) == (403, 403)
     right = invite_only.post(
         "/v1/devices/register",
-        json=_bundle("alice-device"),
+        json=bundle("alice-device"),
         headers={INVITE_TOKEN_HEADER: INVITE},
     )
     assert right.status_code == 201, right.text
@@ -65,10 +51,10 @@ def test_without_an_invite_the_body_is_never_validated(invite_only):
     assert invite_only.post("/v1/devices/register", json={"device_id": "x"}).status_code == 403
     invite_only.post(
         "/v1/devices/register",
-        json=_bundle("alice-device"),
+        json=bundle("alice-device"),
         headers={INVITE_TOKEN_HEADER: INVITE},
     )
-    taken = invite_only.post("/v1/devices/register", json=_bundle("alice-device"))
+    taken = invite_only.post("/v1/devices/register", json=bundle("alice-device"))
     assert taken.status_code == 403
 
 
@@ -101,17 +87,17 @@ def test_with_an_invite_bad_bodies_still_get_validation_errors(invite_only):
         headers={"content-type": "application/json", INVITE_TOKEN_HEADER: INVITE},
     )
     assert malformed.status_code == 422
-    bundle = _bundle("alice-device")
-    bundle["bundle_signature_b64"] = _bundle("mallory-device")["bundle_signature_b64"]
+    body = bundle("alice-device")
+    body["bundle_signature_b64"] = bundle("mallory-device")["bundle_signature_b64"]
     forged = invite_only.post(
-        "/v1/devices/register", json=bundle, headers={INVITE_TOKEN_HEADER: INVITE}
+        "/v1/devices/register", json=body, headers={INVITE_TOKEN_HEADER: INVITE}
     )
     assert forged.status_code == 422
     assert forged.json()["detail"][0]["loc"][0] == "body"
 
 
 def test_refused_invites_are_audited(invite_only):
-    invite_only.post("/v1/devices/register", json=_bundle("alice-device"))
+    invite_only.post("/v1/devices/register", json=bundle("alice-device"))
     with invite_only.app.state.session_factory() as session:
         outcomes = session.scalars(
             select(AuditEvent.outcome).where(AuditEvent.event_type == "device_registered")
@@ -122,7 +108,7 @@ def test_refused_invites_are_audited(invite_only):
 def test_registration_has_its_own_tight_rate_limit(make_settings):
     with TestClient(create_app(make_settings(registration_rate_limit=2))) as client:
         responses = [
-            client.post("/v1/devices/register", json=_bundle(f"device-{index}"))
+            client.post("/v1/devices/register", json=bundle(f"device-{index}"))
             for index in range(3)
         ]
     assert [response.status_code for response in responses] == [201, 201, 429]
@@ -165,11 +151,11 @@ def test_access_and_audit_logs_are_json_and_hold_no_secrets(make_settings, caplo
     with TestClient(create_app(make_settings(invite_token=INVITE))) as client:
         registered = client.post(
             "/v1/devices/register",
-            json=_bundle("alice-device"),
+            json=bundle("alice-device"),
             headers={INVITE_TOKEN_HEADER: INVITE},
         )
         token = registered.json()["bearer_token"]
-        assert client.get("/v1/messages/inbox", headers=_auth(token)).status_code == 200
+        assert client.get("/v1/messages/inbox", headers=auth(token)).status_code == 200
 
     lines = [JsonFormatter().format(record) for record in caplog.records]
     for line in lines:
@@ -278,7 +264,7 @@ def test_the_relay_purges_expired_ciphertext_on_its_own(make_settings):
         envelope = SessionState.initiate(alice, bob.public_bundle()).encrypt(b"never fetched")
         sent = client.post(
             "/v1/messages",
-            headers=_auth(alice_token.json()["bearer_token"]),
+            headers=auth(alice_token.json()["bearer_token"]),
             json=envelope.as_dict(),
         )
         message_id = sent.json()["message_id"]
@@ -395,14 +381,14 @@ def test_a_slow_database_call_does_not_stall_other_requests(
 
         def operate() -> None:
             if operation == "register":
-                client.post("/v1/devices/register", json=_bundle("carol-device"))
+                client.post("/v1/devices/register", json=bundle("carol-device"))
             elif operation == "send":
                 envelope = SessionState.initiate(alice, bob.public_bundle()).encrypt(b"x")
-                client.post("/v1/messages", headers=_auth(tokens[0]), json=envelope.as_dict())
+                client.post("/v1/messages", headers=auth(tokens[0]), json=envelope.as_dict())
             elif operation == "revoke":
-                client.post("/v1/devices/me/revoke", headers=_auth(tokens[1]))
+                client.post("/v1/devices/me/revoke", headers=auth(tokens[1]))
             else:
-                client.get("/v1/messages/inbox", headers=_auth(tokens[1]))
+                client.get("/v1/messages/inbox", headers=auth(tokens[1]))
 
         worker = threading.Thread(target=operate)
         worker.start()

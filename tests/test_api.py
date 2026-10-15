@@ -1,13 +1,16 @@
 from __future__ import annotations
 
 import uuid
+from dataclasses import dataclass
 
 import pytest
 from fastapi.testclient import TestClient
 
 from secure_chat_foundation.api.app import create_app
 from secure_chat_foundation.crypto.identity import IdentityKeyPair
-from secure_chat_foundation.crypto.session import SessionState
+from secure_chat_foundation.crypto.session import EncryptedEnvelope, SessionState
+
+from relay_helpers import auth, register
 
 
 @pytest.fixture
@@ -16,26 +19,27 @@ def client(make_settings):
         yield test_client
 
 
-def register(client: TestClient, identity: IdentityKeyPair) -> str:
-    response = client.post("/v1/devices/register", json=identity.public_bundle().as_dict())
-    assert response.status_code == 201, response.text
-    return str(response.json()["bearer_token"])
+@dataclass(frozen=True)
+class Conversation:
+    """Alice has encrypted a message to Bob; Charlie is registered but not part of it."""
+
+    # Each device's Authorization header.
+    alice: dict[str, str]
+    bob: dict[str, str]
+    charlie: dict[str, str]
+    envelope: EncryptedEnvelope
 
 
-def auth(token: str) -> dict[str, str]:
-    return {"Authorization": f"Bearer {token}"}
-
-
-def setup_message(client: TestClient):
+@pytest.fixture
+def conversation(client: TestClient) -> Conversation:
     alice = IdentityKeyPair.generate("alice-device")
     bob = IdentityKeyPair.generate("bob-device")
     charlie = IdentityKeyPair.generate("charlie-device")
-    alice_token = register(client, alice)
-    bob_token = register(client, bob)
-    charlie_token = register(client, charlie)
-    session = SessionState.initiate(alice, bob.public_bundle())
-    envelope = session.encrypt(b"server must not see this plaintext")
-    return alice, bob, charlie, alice_token, bob_token, charlie_token, envelope
+    headers = [auth(register(client, identity)) for identity in (alice, bob, charlie)]
+    envelope = SessionState.initiate(alice, bob.public_bundle()).encrypt(
+        b"server must not see this plaintext"
+    )
+    return Conversation(*headers, envelope=envelope)
 
 
 def test_registration_and_public_bundle_lookup(client: TestClient):
@@ -53,57 +57,46 @@ def test_registration_and_public_bundle_lookup(client: TestClient):
     assert duplicate.status_code == 409
 
 
-def test_message_delivery_idempotency_and_bola_protection(client: TestClient):
-    (
-        _alice,
-        _bob,
-        _charlie,
-        alice_token,
-        bob_token,
-        charlie_token,
-        envelope,
-    ) = setup_message(client)
+def test_message_delivery_idempotency_and_bola_protection(
+    client: TestClient, conversation: Conversation
+):
+    alice, bob, charlie = conversation.alice, conversation.bob, conversation.charlie
+    envelope = conversation.envelope
 
-    sent = client.post("/v1/messages", headers=auth(alice_token), json=envelope.as_dict())
+    sent = client.post("/v1/messages", headers=alice, json=envelope.as_dict())
     assert sent.status_code == 202, sent.text
     message_id = sent.json()["message_id"]
     assert sent.json()["duplicate"] is False
 
-    duplicate = client.post("/v1/messages", headers=auth(alice_token), json=envelope.as_dict())
+    duplicate = client.post("/v1/messages", headers=alice, json=envelope.as_dict())
     assert duplicate.status_code == 202
     assert duplicate.json() == {"message_id": message_id, "duplicate": True}
 
-    bob_inbox = client.get("/v1/messages/inbox", headers=auth(bob_token))
+    bob_inbox = client.get("/v1/messages/inbox", headers=bob)
     assert bob_inbox.status_code == 200
     assert len(bob_inbox.json()["messages"]) == 1
     stored = bob_inbox.json()["messages"][0]
     assert stored["ciphertext_b64"] == envelope.ciphertext_b64
     assert "server must not see" not in str(stored)
 
-    assert client.get("/v1/messages/inbox", headers=auth(charlie_token)).json()["messages"] == []
+    assert client.get("/v1/messages/inbox", headers=charlie).json()["messages"] == []
     # Someone else's message looks exactly like one that does not exist, so a
     # caller cannot probe which message IDs are in use.
-    denied = client.post(f"/v1/messages/{message_id}/ack", headers=auth(charlie_token))
-    missing = client.post(f"/v1/messages/{message_id + 1000}/ack", headers=auth(charlie_token))
+    denied = client.post(f"/v1/messages/{message_id}/ack", headers=charlie)
+    missing = client.post(f"/v1/messages/{message_id + 1000}/ack", headers=charlie)
     assert (denied.status_code, denied.json()) == (missing.status_code, missing.json())
     assert denied.status_code == 404
 
-    acknowledged = client.post(f"/v1/messages/{message_id}/ack", headers=auth(bob_token))
+    acknowledged = client.post(f"/v1/messages/{message_id}/ack", headers=bob)
     assert acknowledged.status_code == 200
-    assert client.get("/v1/messages/inbox", headers=auth(bob_token)).json()["messages"] == []
+    assert client.get("/v1/messages/inbox", headers=bob).json()["messages"] == []
 
 
-def test_sender_is_bound_to_authenticated_device(client: TestClient):
-    (
-        _alice,
-        _bob,
-        _charlie,
-        _alice_token,
-        _bob_token,
-        charlie_token,
-        envelope,
-    ) = setup_message(client)
-    response = client.post("/v1/messages", headers=auth(charlie_token), json=envelope.as_dict())
+def test_sender_is_bound_to_authenticated_device(client: TestClient, conversation: Conversation):
+    # Charlie has a valid token, but the envelope names Alice as its sender.
+    response = client.post(
+        "/v1/messages", headers=conversation.charlie, json=conversation.envelope.as_dict()
+    )
     assert response.status_code == 403
 
 

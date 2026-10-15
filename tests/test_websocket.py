@@ -17,7 +17,7 @@ from secure_chat_foundation.api.websockets import MAX_SOCKETS_PER_DEVICE
 from secure_chat_foundation.crypto.identity import IdentityKeyPair
 from secure_chat_foundation.crypto.session import SessionState
 
-ORIGIN = {"origin": "https://chat.test"}
+from relay_helpers import ORIGIN, register
 
 
 @pytest.fixture
@@ -27,12 +27,6 @@ def client(make_settings):
         yield test_client
 
 
-def _register(client: TestClient, identity: IdentityKeyPair) -> str:
-    response = client.post("/v1/devices/register", json=identity.public_bundle().as_dict())
-    assert response.status_code == 201, response.text
-    return str(response.json()["bearer_token"])
-
-
 def _ticket(client: TestClient, token: str) -> str:
     response = client.post("/v1/ws-ticket", headers={"Authorization": f"Bearer {token}"})
     assert response.status_code == 200, response.text
@@ -40,7 +34,7 @@ def _ticket(client: TestClient, token: str) -> str:
 
 
 def test_ticket_in_the_url_is_refused(client: TestClient):
-    token = _register(client, IdentityKeyPair.generate("alice-device"))
+    token = register(client, IdentityKeyPair.generate("alice-device"))
     ticket = _ticket(client, token)
     with pytest.raises(WebSocketDisconnect):
         with client.websocket_connect(f"/v1/ws?ticket={ticket}", headers=ORIGIN) as websocket:
@@ -48,7 +42,7 @@ def test_ticket_in_the_url_is_refused(client: TestClient):
 
 
 def test_first_frame_authentication_then_ping(client: TestClient):
-    token = _register(client, IdentityKeyPair.generate("alice-device"))
+    token = register(client, IdentityKeyPair.generate("alice-device"))
     with client.websocket_connect("/v1/ws", headers=ORIGIN) as websocket:
         websocket.send_json({"type": "auth", "ticket": _ticket(client, token)})
         assert websocket.receive_json() == {"type": "ready", "device_id": "alice-device"}
@@ -57,7 +51,7 @@ def test_first_frame_authentication_then_ping(client: TestClient):
 
 
 def test_ticket_is_single_use(client: TestClient):
-    token = _register(client, IdentityKeyPair.generate("alice-device"))
+    token = register(client, IdentityKeyPair.generate("alice-device"))
     ticket = _ticket(client, token)
     with client.websocket_connect("/v1/ws", headers=ORIGIN) as websocket:
         websocket.send_json({"type": "auth", "ticket": ticket})
@@ -107,8 +101,8 @@ def test_malformed_first_frames_are_refused(client: TestClient, frame):
 def test_authenticated_socket_receives_message_available(client: TestClient):
     alice = IdentityKeyPair.generate("alice-device")
     bob = IdentityKeyPair.generate("bob-device")
-    alice_token = _register(client, alice)
-    bob_token = _register(client, bob)
+    alice_token = register(client, alice)
+    bob_token = register(client, bob)
     with client.websocket_connect("/v1/ws", headers=ORIGIN) as websocket:
         websocket.send_json({"type": "auth", "ticket": _ticket(client, alice_token)})
         websocket.receive_json()
@@ -126,7 +120,7 @@ def test_authenticated_socket_receives_message_available(client: TestClient):
 
 
 def test_one_device_cannot_hold_unlimited_sockets(client: TestClient):
-    token = _register(client, IdentityKeyPair.generate("alice-device"))
+    token = register(client, IdentityKeyPair.generate("alice-device"))
     with ExitStack() as stack:
         for _ in range(MAX_SOCKETS_PER_DEVICE):
             websocket = stack.enter_context(client.websocket_connect("/v1/ws", headers=ORIGIN))
@@ -141,7 +135,7 @@ def test_one_device_cannot_hold_unlimited_sockets(client: TestClient):
 
 @pytest.mark.parametrize("frame", ["not json", b"\x00\x01binary"])
 def test_a_malformed_frame_after_login_closes_the_socket(client: TestClient, frame):
-    token = _register(client, IdentityKeyPair.generate("alice-device"))
+    token = register(client, IdentityKeyPair.generate("alice-device"))
     with client.websocket_connect("/v1/ws", headers=ORIGIN) as websocket:
         websocket.send_json({"type": "auth", "ticket": _ticket(client, token)})
         assert websocket.receive_json()["type"] == "ready"

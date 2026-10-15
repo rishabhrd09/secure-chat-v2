@@ -5,7 +5,6 @@ import ssl
 import threading
 from pathlib import Path
 
-import pki_helpers
 import pytest
 
 from secure_chat_foundation.tls_lab.contexts import TLSIdentity
@@ -15,6 +14,8 @@ from secure_chat_foundation.tls_lab.peer import (
     serve_downgrade_once,
     serve_once,
 )
+
+import pki_helpers
 
 pytestmark = pytest.mark.skipif(not pki_helpers.HAVE_OPENSSL, reason="openssl unavailable")
 

@@ -30,6 +30,8 @@ from secure_chat_foundation.client import cli
 from secure_chat_foundation.client.store import KdfParams, LocalState, StateFile
 from secure_chat_foundation.config import Settings
 
+from relay_helpers import ALLOWED_ORIGIN, INVITE
+
 RELAY_URL = "http://testserver"
 PASSPHRASE = "correct horse battery staple"
 # Test-only: the weakest parameters the store accepts, to keep the suite fast.
@@ -87,7 +89,7 @@ def make_settings(database_url: str) -> Callable[..., Settings]:
     def _make(**overrides: Any) -> Settings:
         values: dict[str, Any] = {
             "database_url": database_url,
-            "allowed_origins": ("https://chat.test",),
+            "allowed_origins": (ALLOWED_ORIGIN,),
             "rate_limit_requests": 100_000,
             "rate_limit_window_seconds": 60,
             "registration_rate_limit": 100_000,
@@ -105,6 +107,13 @@ def relay(make_settings: Callable[..., Settings], database_url: str) -> Iterator
     app = create_app(make_settings())
     with TestClient(app) as http:
         yield Relay(app=app, http=http, database_url=database_url)
+
+
+@pytest.fixture
+def invite_only(make_settings: Callable[..., Settings]) -> Iterator[TestClient]:
+    """A relay where registration needs the INVITE token."""
+    with TestClient(create_app(make_settings(invite_token=INVITE))) as http:
+        yield http
 
 
 @pytest.fixture

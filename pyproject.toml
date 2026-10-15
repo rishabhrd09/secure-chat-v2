@@ -80,6 +80,10 @@ ignore = ["S101"]
 [tool.ruff.lint.per-file-ignores]
 "tests/*" = ["S101", "S105", "S106", "S603", "S607"]
 
+[tool.ruff.lint.isort]
+# The tests' own helper modules: tests/ is on sys.path, not a package.
+known-local-folder = ["pki_helpers", "relay_helpers"]
+
 [tool.mypy]
 python_version = "3.11"
 warn_unused_ignores = true

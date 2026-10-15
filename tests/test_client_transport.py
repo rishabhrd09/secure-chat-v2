@@ -3,9 +3,7 @@
 from __future__ import annotations
 
 import pytest
-from fastapi.testclient import TestClient
 
-from secure_chat_foundation.api.app import create_app
 from secure_chat_foundation.client import cli
 from secure_chat_foundation.client.api_client import (
     InviteRequired,
@@ -14,7 +12,8 @@ from secure_chat_foundation.client.api_client import (
 )
 from secure_chat_foundation.client.store import StateFile
 
-INVITE = "invite-" + "z" * 40
+from relay_helpers import INVITE
+
 RELAY_URL = "http://testserver"
 PASSPHRASE = "correct horse battery staple"
 
@@ -42,12 +41,6 @@ def test_bearer_tokens_never_travel_over_plain_http(url):
         require_secure_transport(url)
     with pytest.raises(ValueError, match="https"):
         RelayClient(url, "token")
-
-
-@pytest.fixture
-def invite_only(make_settings):
-    with TestClient(create_app(make_settings(invite_token=INVITE))) as client:
-        yield client
 
 
 @pytest.fixture

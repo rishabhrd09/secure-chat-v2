@@ -5,7 +5,7 @@ from __future__ import annotations
 import pytest
 from alembic.autogenerate import compare_metadata
 from alembic.runtime.migration import MigrationContext
-from sqlalchemy import func, select
+from sqlalchemy import func, select, text
 
 from secure_chat_foundation.api import admin
 from secure_chat_foundation.api.db import (
@@ -56,6 +56,19 @@ def test_a_database_without_migration_history_is_refused_untouched(engine):
         migrate(engine)
     with create_session_factory(engine)() as session:
         assert session.scalar(select(func.count()).select_from(Device)) == 1
+
+
+def test_a_v1_database_is_refused_with_upgrade_guidance(engine):
+    # v1's own table, with none of the columns migrations expect.
+    with engine.begin() as connection:
+        connection.execute(
+            text(
+                "CREATE TABLE encrypted_messages (id INTEGER PRIMARY KEY, "
+                "ciphertext_b64 TEXT NOT NULL)"
+            )
+        )
+    with pytest.raises(SchemaOutdated, match="before v2.0.0a1"):
+        initialise_database(engine)
 
 
 def test_a_relay_that_may_not_migrate_refuses_an_old_schema(engine):
