@@ -1,165 +1,37 @@
-"""FastAPI ciphertext relay for the Secure Chat Foundation portfolio project."""
+"""FastAPI ciphertext relay for the Secure Chat Foundation portfolio project.
+
+``create_app`` assembles the relay: shared state, middleware, error handlers and
+the routers in ``routers/``. Nothing here handles a request itself.
+"""
 
 from __future__ import annotations
 
 import asyncio
-import hashlib
-import hmac
 import logging
 import logging.config
-import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager, suppress
-from typing import Annotated, Any
+from typing import Any
 
 import uvicorn
-from fastapi import (
-    Body,
-    Depends,
-    FastAPI,
-    HTTPException,
-    Path,
-    Query,
-    Request,
-    WebSocket,
-    WebSocketDisconnect,
-)
-from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse
-from pydantic import ValidationError
-from sqlalchemy import select
-from sqlalchemy.exc import DataError, SQLAlchemyError
-from sqlalchemy.orm import Session
-from starlette.concurrency import run_in_threadpool
-from starlette.middleware.base import RequestResponseEndpoint
-from starlette.responses import Response
-from starlette.types import ASGIApp, Message, Receive, Scope, Send
+from fastapi import FastAPI
+from sqlalchemy.orm import Session, sessionmaker
 
 from secure_chat_foundation import __version__
 from secure_chat_foundation.config import InsecureConfiguration, Settings
-from secure_chat_foundation.crypto.encoding import EncodingError
-from secure_chat_foundation.crypto.session import SessionError
 
-from .audit import record_audit
-from .auth import authenticated_device
-from .db import create_database_engine, create_session_factory, initialise_database, ping
-from .devices import register_new_device
-from .logs import REQUEST_ID, logging_config, request_id_from
-from .messages import accept_message
-from .models import Device, EncryptedMessage, utc_now
+from .db import create_database_engine, create_session_factory, initialise_database
+from .errors import install_error_handlers
+from .logs import logging_config
+from .middleware import BodySizeLimit, EdgeMiddleware
 from .rate_limit import FixedWindowLimiter
-from .retention import PurgeResult, purge_content, purge_expired
-from .revocation import revoke_device
-from .schemas import (
-    AckRequest,
-    AckResponse,
-    DeviceRegisterRequest,
-    DeviceRegisterResponse,
-    InboxResponse,
-    MessageAcceptedResponse,
-    MessageCreateRequest,
-    PublicBundleResponse,
-    RevokeRequest,
-    RevokeResponse,
-    StoredEnvelopeResponse,
-    WebSocketTicketResponse,
-    envelope_payload_from_row,
-)
+from .retention import PurgeResult, purge_expired
+from .routers import devices, health, messages, notifications
+from .routers.notifications import WEBSOCKET_MAX_FRAME_BYTES
 from .tickets import TicketStore
 from .websockets import ConnectionManager
 
 LOGGER = logging.getLogger("secure_chat_foundation.api")
-ACCESS_LOGGER = logging.getLogger("secure_chat_foundation.access")
-
-# IDs fit in a signed 64-bit integer; anything larger is a validation error, not a crash.
-MAX_ID = 2**63 - 1
-AuthenticatedDevice = Annotated[Device, Depends(authenticated_device)]
-InboxCursor = Annotated[int, Query(ge=0, le=MAX_ID)]
-MessageId = Annotated[int, Path(ge=1, le=MAX_ID)]
-InboxLimit = Annotated[int, Query(alias="limit", ge=1, le=100)]
-MAX_TICKET_LENGTH = 128
-# A header name, not a secret.
-INVITE_TOKEN_HEADER = "X-Invite-Token"  # noqa: S105  # nosec B105
-# Auth and ping frames are tiny; refuse anything larger before it is buffered.
-WEBSOCKET_MAX_FRAME_BYTES = 64 * 1024
-# Probes are polled every few seconds; successful ones are not worth a log line.
-PROBE_PATHS = frozenset({"/healthz", "/readyz"})
-API_RESPONSE_HEADERS = {
-    # Responses can carry bearer tokens and ciphertext: never cache them.
-    "Cache-Control": "no-store",
-    "X-Content-Type-Options": "nosniff",
-    "Referrer-Policy": "no-referrer",
-}
-
-
-class BodySizeLimit:
-    """Refuse request bodies over a limit before the application buffers them.
-
-    The edge proxy enforces the same limit in production. This keeps the relay
-    safe when it is reached directly: in development, or behind a proxy that
-    was misconfigured.
-    """
-
-    def __init__(self, app: ASGIApp, *, max_bytes: int) -> None:
-        self.app = app
-        self.max_bytes = max_bytes
-
-    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        if scope["type"] != "http":
-            await self.app(scope, receive, send)
-            return
-        for name, value in scope["headers"]:
-            if name == b"content-length":
-                if not value.isdigit():
-                    await _error_response(scope, receive, send, 400, "invalid Content-Length")
-                    return
-                if int(value) > self.max_bytes:
-                    await _error_response(scope, receive, send, 413, "request body too large")
-                    return
-        # Chunked bodies have no Content-Length: count the bytes as they arrive. Past
-        # the limit the app is told the client left, and its answer is replaced by 413.
-        received = 0
-        too_large = False
-        response_started = False
-
-        async def limited_receive() -> Message:
-            nonlocal received, too_large
-            if too_large:
-                return {"type": "http.disconnect"}
-            message = await receive()
-            if message["type"] == "http.request":
-                received += len(message.get("body", b""))
-                if received > self.max_bytes:
-                    too_large = True
-                    return {"type": "http.disconnect"}
-            return message
-
-        async def guarded_send(message: Message) -> None:
-            nonlocal response_started
-            if too_large and not response_started:
-                return
-            if message["type"] == "http.response.start":
-                response_started = True
-            await send(message)
-
-        try:
-            await self.app(scope, limited_receive, guarded_send)
-        except Exception:
-            if not too_large:
-                raise
-        if too_large and not response_started:
-            await _error_response(scope, receive, send, 413, "request body too large")
-
-
-async def _error_response(
-    scope: Scope, receive: Receive, send: Send, status_code: int, detail: str
-) -> None:
-    response = JSONResponse(status_code=status_code, content={"detail": detail})
-    await response(scope, receive, send)
-
-
-def _digest(value: str) -> bytes:
-    return hashlib.sha256(value.encode("utf-8")).digest()
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -168,41 +40,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     engine = create_database_engine(chosen.database_url)
     session_factory = create_session_factory(engine)
 
-    def purge_once() -> PurgeResult:
-        with session_factory() as session:
-            return purge_expired(
-                session,
-                undelivered_ttl_days=chosen.undelivered_ttl_days,
-                tombstone_ttl_days=chosen.tombstone_ttl_days,
-            )
-
-    async def purge_periodically() -> None:
-        while True:
-            try:
-                result = await asyncio.to_thread(purge_once)
-                LOGGER.info(
-                    "retention purge finished",
-                    extra={
-                        "event": "retention_purge",
-                        "expired_undelivered": result.expired_undelivered,
-                        "deleted_tombstones": result.deleted_tombstones,
-                    },
-                )
-            except Exception:
-                # Keep the loop alive; the next run retries.
-                LOGGER.exception("retention purge failed", extra={"event": "retention_purge"})
-            await asyncio.sleep(chosen.purge_interval_seconds)
-
     @asynccontextmanager
-    async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+    async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
         initialise_database(engine, auto_migrate=chosen.migrate_on_startup)
         purger = (
-            asyncio.create_task(purge_periodically()) if chosen.purge_interval_seconds else None
+            asyncio.create_task(_purge_periodically(session_factory, chosen))
+            if chosen.purge_interval_seconds
+            else None
         )
-        LOGGER.info(
-            "relay started",
-            extra={"event": "startup", "outcome": chosen.environment},
-        )
+        LOGGER.info("relay started", extra={"event": "startup", "outcome": chosen.environment})
         try:
             yield
         finally:
@@ -224,9 +70,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         redoc_url="/redoc" if chosen.docs_enabled else None,
         openapi_url="/openapi.json" if chosen.docs_enabled else None,
     )
+    # Read through the typed accessors in dependencies.py.
     app.state.settings = chosen
     app.state.session_factory = session_factory
-    app.state.purge_once = purge_once
     app.state.tickets = TicketStore(chosen.websocket_ticket_ttl_seconds)
     app.state.connections = ConnectionManager()
     app.state.limiter = FixedWindowLimiter(
@@ -238,393 +84,41 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         window_seconds=chosen.rate_limit_window_seconds,
     )
 
-    # Middleware added later wraps middleware added earlier, so the order of the
-    # request through the stack is: edge (request ID, headers, access log), body
-    # size limit, database session, route.
-    @app.middleware("http")
-    async def database_session_middleware(
-        request: Request,
-        call_next: RequestResponseEndpoint,
-    ) -> Response:
-        session: Session = session_factory()
-        request.state.db = session
-        try:
-            response = await call_next(request)
-            return response
-        except Exception:
-            await run_in_threadpool(session.rollback)
-            raise
-        finally:
-            # Closing an open transaction rolls it back, a database round trip: do it in a
-            # worker thread, not on the event loop. A session never used costs nothing.
-            if session.in_transaction():
-                await run_in_threadpool(session.close)
-            else:
-                session.close()
-
+    # The middleware added last runs first: the edge (request ID, headers, access
+    # log) sees every response, including the body limit's 413.
     app.add_middleware(BodySizeLimit, max_bytes=chosen.max_request_bytes)
-
-    @app.middleware("http")
-    async def edge_middleware(request: Request, call_next: RequestResponseEndpoint) -> Response:
-        request_id = request_id_from(request.headers.get("x-request-id"))
-        token = REQUEST_ID.set(request_id)
-        started = time.perf_counter()
-        status = 500
-        try:
-            response = await call_next(request)
-            status = response.status_code
-            response.headers["X-Request-ID"] = request_id
-            for name, value in API_RESPONSE_HEADERS.items():
-                response.headers.setdefault(name, value)
-            return response
-        finally:
-            if request.url.path not in PROBE_PATHS or status >= 400:
-                route = request.scope.get("route")
-                ACCESS_LOGGER.info(
-                    "request",
-                    extra={
-                        "request_id": request_id,
-                        "event": "http_request",
-                        "method": request.method,
-                        # The template, not the raw path: aggregates well, logs less.
-                        "route": getattr(route, "path", "unmatched"),
-                        "status": status,
-                        "duration_ms": round((time.perf_counter() - started) * 1000, 1),
-                        "client_ip": request.client.host if request.client else None,
-                    },
-                )
-            REQUEST_ID.reset(token)
-
-    @app.exception_handler(SessionError)
-    async def session_error_handler(_request: Request, exc: SessionError) -> JSONResponse:
-        return JSONResponse(status_code=422, content={"detail": str(exc)})
-
-    @app.exception_handler(EncodingError)
-    async def encoding_error_handler(_request: Request, exc: EncodingError) -> JSONResponse:
-        return JSONResponse(status_code=422, content={"detail": str(exc)})
-
-    @app.exception_handler(DataError)
-    async def data_error_handler(_request: Request, _exc: DataError) -> JSONResponse:
-        # Validation should stop such values first; this is the backstop, never a 500.
-        return JSONResponse(status_code=422, content={"detail": "a value is out of range"})
-
-    def device_is_active(device_id: str) -> bool:
-        """Revocation may come from the operator CLI in another process: ask the database."""
-        with session_factory() as session:
-            device = session.get(Device, device_id)
-            return device is not None and not device.revoked
-
-    def limit(request: Request, key: str) -> None:
-        client_ip = request.client.host if request.client else "unknown"
-        app.state.limiter.check(f"{client_ip}:{key}")
-
-    def check_registration_allowed(request: Request) -> None:
-        """Rate limit, then the invite check. Runs before the body is even read."""
-        client_ip = request.client.host if request.client else "unknown"
-        app.state.registration_limiter.check(f"{client_ip}:register")
-        expected = chosen.invite_token
-        if expected is None:
-            return
-        provided = request.headers.get(INVITE_TOKEN_HEADER, "")
-        # Comparing digests keeps the comparison constant-time and length-independent.
-        if not hmac.compare_digest(_digest(provided), _digest(expected)):
-            session: Session = request.state.db
-            record_audit(session, event_type="device_registered", outcome="denied_invite")
-            session.commit()
-            raise HTTPException(
-                status_code=403, detail="registration requires a valid invite token"
-            )
-
-    @app.get("/healthz")
-    def healthz() -> dict[str, str]:
-        """Liveness: the process is serving requests."""
-        return {"status": "ok"}
-
-    @app.get("/readyz")
-    def readyz(request: Request) -> JSONResponse:
-        """Readiness: the database answers. Failure details stay in the server log."""
-        try:
-            ping(request.state.db)
-        except SQLAlchemyError as exc:
-            LOGGER.warning(
-                "readiness check failed",
-                extra={"event": "readiness", "outcome": type(exc).__name__},
-            )
-            return JSONResponse(status_code=503, content={"status": "unavailable"})
-        return JSONResponse(content={"status": "ready"})
-
-    @app.post(
-        "/v1/devices/register",
-        response_model=DeviceRegisterResponse,
-        status_code=201,
-        # The body is parsed by hand, after the gate: FastAPI would decode it before
-        # running any dependency. This keeps the schema in the OpenAPI document.
-        openapi_extra={
-            "requestBody": {
-                "required": True,
-                "content": {
-                    "application/json": {"schema": DeviceRegisterRequest.model_json_schema()}
-                },
-            }
-        },
-    )
-    async def register_device(request: Request) -> DeviceRegisterResponse:
-        await run_in_threadpool(check_registration_allowed, request)
-        try:
-            payload = DeviceRegisterRequest.model_validate_json(await request.body())
-        except ValidationError as exc:
-            errors = exc.errors(include_url=False)
-            raise RequestValidationError(
-                [{**error, "loc": ("body", *error["loc"])} for error in errors]
-            ) from exc
-        token = await run_in_threadpool(register_new_device, request.state.db, payload)
-        return DeviceRegisterResponse(device_id=payload.device_id, bearer_token=token)
-
-    @app.get(
-        "/v1/devices/{device_id}/bundle",
-        response_model=PublicBundleResponse,
-    )
-    def get_bundle(
-        device_id: str, request: Request, caller: AuthenticatedDevice
-    ) -> PublicBundleResponse:
-        # Only registered devices may look up keys, so outsiders cannot enumerate members.
-        limit(request, f"bundle:{caller.id}")
-        session: Session = request.state.db
-        device = session.get(Device, device_id)
-        if device is None:
-            raise HTTPException(status_code=404, detail="device bundle not found")
-        if device.revoked:
-            raise HTTPException(status_code=410, detail="device has been revoked")
-        return PublicBundleResponse(
-            device_id=device.id,
-            agreement_public_key_b64=device.agreement_public_key_b64,
-            signing_public_key_b64=device.signing_public_key_b64,
-            bundle_signature_b64=device.bundle_signature_b64,
-        )
-
-    @app.post("/v1/devices/me/revoke", response_model=RevokeResponse)
-    async def revoke_me(
-        request: Request,
-        device: AuthenticatedDevice,
-        body: Annotated[RevokeRequest | None, Body()] = None,
-    ) -> RevokeResponse:
-        limit(request, f"revoke:{device.id}")
-        session: Session = request.state.db
-        reason = (body or RevokeRequest()).reason
-        purged = await run_in_threadpool(
-            revoke_device, session, device, revoked_by="self", reason=reason
-        )
-        app.state.tickets.discard_device(device.id)
-        await app.state.connections.close_device(device.id, reason="device revoked")
-        return RevokeResponse(device_id=device.id, revoked=True, purged_messages=purged)
-
-    @app.post(
-        "/v1/messages",
-        response_model=MessageAcceptedResponse,
-        status_code=202,
-    )
-    async def post_message(
-        payload: MessageCreateRequest,
-        request: Request,
-        device: AuthenticatedDevice,
-    ) -> MessageAcceptedResponse:
-        limit(request, f"message:{device.id}")
-        accepted = await run_in_threadpool(
-            accept_message,
-            request.state.db,
-            payload,
-            device,
-            max_ciphertext_bytes=chosen.max_ciphertext_bytes,
-        )
-        if not accepted.duplicate:
-            await app.state.connections.notify(
-                accepted.recipient_device_id,
-                {"type": "message_available", "message_id": accepted.message_id},
-            )
-        return MessageAcceptedResponse(message_id=accepted.message_id, duplicate=accepted.duplicate)
-
-    @app.get("/v1/messages/inbox", response_model=InboxResponse)
-    def inbox(
-        request: Request,
-        device: AuthenticatedDevice,
-        cursor: InboxCursor = 0,
-        limit_count: InboxLimit = 50,
-    ) -> InboxResponse:
-        limit(request, f"inbox:{device.id}")
-        session: Session = request.state.db
-        effective_limit = min(limit_count, chosen.inbox_page_size)
-        rows = list(
-            session.scalars(
-                select(EncryptedMessage)
-                .where(
-                    EncryptedMessage.recipient_device_id == device.id,
-                    EncryptedMessage.acknowledged_at.is_(None),
-                    EncryptedMessage.purged_at.is_(None),
-                    EncryptedMessage.id > cursor,
-                )
-                .order_by(EncryptedMessage.id)
-                .limit(effective_limit)
-            )
-        )
-        messages = [StoredEnvelopeResponse(**envelope_payload_from_row(row)) for row in rows]
-        next_cursor = rows[-1].id if rows else cursor
-        return InboxResponse(messages=messages, next_cursor=next_cursor)
-
-    @app.post("/v1/messages/{message_id}/ack", response_model=AckResponse)
-    def acknowledge(
-        message_id: MessageId,
-        request: Request,
-        device: AuthenticatedDevice,
-        body: Annotated[AckRequest | None, Body()] = None,
-    ) -> AckResponse:
-        limit(request, f"ack:{device.id}")
-        session: Session = request.state.db
-        row = session.get(EncryptedMessage, message_id)
-        if row is None or row.recipient_device_id != device.id:
-            # The same answer for "not yours" and "does not exist", so a caller cannot
-            # probe which message IDs are in use. The attempt is still audited.
-            if row is not None:
-                record_audit(
-                    session,
-                    event_type="message_ack",
-                    outcome="denied_bola",
-                    actor_device_id=device.id,
-                    resource_id=str(message_id),
-                )
-                session.commit()
-            raise HTTPException(status_code=404, detail="message not found")
-        if row.acknowledged_at is None:
-            ack = body or AckRequest()
-            now = utc_now()
-            row.acknowledged_at = now
-            # The recipient has the message (or has rejected it): drop the content.
-            purge_content(row, disposition=ack.disposition, now=now)
-            record_audit(
-                session,
-                event_type="message_ack",
-                outcome=(
-                    "delivered" if ack.disposition == "delivered" else f"rejected:{ack.reason}"
-                ),
-                actor_device_id=device.id,
-                resource_id=str(message_id),
-            )
-            session.commit()
-        return AckResponse(message_id=message_id, acknowledged=True)
-
-    @app.post("/v1/ws-ticket", response_model=WebSocketTicketResponse)
-    def websocket_ticket(
-        request: Request,
-        device: AuthenticatedDevice,
-    ) -> WebSocketTicketResponse:
-        limit(request, f"ws-ticket:{device.id}")
-        ticket = app.state.tickets.issue(device.id)
-        return WebSocketTicketResponse(
-            ticket=ticket,
-            expires_in_seconds=chosen.websocket_ticket_ttl_seconds,
-        )
-
-    @app.websocket("/v1/ws")
-    async def websocket_endpoint(websocket: WebSocket) -> None:
-        client_ip = websocket.client.host if websocket.client else "unknown"
-        origin = websocket.headers.get("origin")
-        if chosen.allowed_origins and origin not in chosen.allowed_origins:
-            await _refuse(websocket, client_ip, "origin_denied", "origin not allowed")
-            return
-        if "ticket" in websocket.query_params:
-            # Tickets in URLs end up in proxy logs, access logs and browser history.
-            await _refuse(
-                websocket, client_ip, "ticket_in_url", "send the ticket in the first frame"
-            )
-            return
-        try:
-            app.state.limiter.check(f"{client_ip}:ws-connect")
-        except HTTPException:
-            await _refuse(websocket, client_ip, "rate_limited", "rate limit exceeded")
-            return
-        await websocket.accept()
-        device_id = await _authenticate_first_frame(websocket, client_ip)
-        if device_id is None:
-            return
-        if not await app.state.connections.register(device_id, websocket):
-            await _refuse(websocket, client_ip, "too_many_sockets", "too many connections")
-            return
-        LOGGER.info(
-            "websocket connected",
-            extra={
-                "event": "websocket_auth",
-                "outcome": "success",
-                "device_id": device_id,
-                "client_ip": client_ip,
-            },
-        )
-        try:
-            await websocket.send_json({"type": "ready", "device_id": device_id})
-            while True:
-                try:
-                    message = await websocket.receive_json()
-                except (ValueError, KeyError, TypeError):
-                    # Not JSON, or a binary frame: the protocol uses neither.
-                    await _refuse(
-                        websocket,
-                        client_ip,
-                        "frame_malformed",
-                        "invalid frame",
-                        event="websocket_frame",
-                    )
-                    return
-                if message == {"type": "ping"}:
-                    await websocket.send_json({"type": "pong"})
-                else:
-                    await websocket.close(code=1008, reason="unsupported action")
-                    return
-        except WebSocketDisconnect:
-            return
-        finally:
-            await app.state.connections.disconnect(device_id, websocket)
-
-    async def _refuse(
-        websocket: WebSocket,
-        client_ip: str,
-        outcome: str,
-        reason: str,
-        *,
-        event: str = "websocket_auth",
-    ) -> None:
-        LOGGER.info(
-            "websocket refused",
-            extra={"event": event, "outcome": outcome, "client_ip": client_ip},
-        )
-        await websocket.close(code=1008, reason=reason)
-
-    async def _authenticate_first_frame(websocket: WebSocket, client_ip: str) -> str | None:
-        """Read {"type": "auth", "ticket": ...} within the timeout; close on anything else."""
-        try:
-            frame = await asyncio.wait_for(
-                websocket.receive_json(), timeout=chosen.websocket_auth_timeout_seconds
-            )
-        except WebSocketDisconnect:
-            return None
-        except (TimeoutError, ValueError, KeyError, TypeError):
-            await _refuse(websocket, client_ip, "auth_missing", "authentication required")
-            return None
-        ticket = frame.get("ticket") if isinstance(frame, dict) else None
-        if (
-            not isinstance(frame, dict)
-            or frame.get("type") != "auth"
-            or not isinstance(ticket, str)
-            or not 0 < len(ticket) <= MAX_TICKET_LENGTH
-        ):
-            await _refuse(websocket, client_ip, "auth_malformed", "invalid authentication frame")
-            return None
-        device_id: str | None = app.state.tickets.consume(ticket)
-        # A ticket issued before revocation must not outlive it; the operator CLI revokes
-        # from another process, so the database has the final word.
-        if device_id is None or not await run_in_threadpool(device_is_active, device_id):
-            await _refuse(websocket, client_ip, "ticket_invalid", "invalid or expired ticket")
-            return None
-        return device_id
-
+    app.add_middleware(EdgeMiddleware)
+    install_error_handlers(app)
+    for module in (health, devices, messages, notifications):
+        app.include_router(module.router)
     return app
+
+
+async def _purge_periodically(session_factory: sessionmaker[Session], settings: Settings) -> None:
+    while True:
+        try:
+            result = await asyncio.to_thread(_purge_once, session_factory, settings)
+            LOGGER.info(
+                "retention purge finished",
+                extra={
+                    "event": "retention_purge",
+                    "expired_undelivered": result.expired_undelivered,
+                    "deleted_tombstones": result.deleted_tombstones,
+                },
+            )
+        except Exception:
+            # Keep the loop alive; the next run retries.
+            LOGGER.exception("retention purge failed", extra={"event": "retention_purge"})
+        await asyncio.sleep(settings.purge_interval_seconds)
+
+
+def _purge_once(session_factory: sessionmaker[Session], settings: Settings) -> PurgeResult:
+    with session_factory() as session:
+        return purge_expired(
+            session,
+            undelivered_ttl_days=settings.undelivered_ttl_days,
+            tombstone_ttl_days=settings.tombstone_ttl_days,
+        )
 
 
 def uvicorn_options(settings: Settings) -> dict[str, Any]:

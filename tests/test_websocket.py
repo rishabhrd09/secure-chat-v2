@@ -75,6 +75,16 @@ def test_origin_is_still_enforced(client: TestClient):
             pass
 
 
+def test_connection_attempts_are_rate_limited(make_settings):
+    with TestClient(create_app(make_settings(rate_limit_requests=1))) as client:
+        with client.websocket_connect("/v1/ws", headers=ORIGIN):
+            pass  # the one attempt this window allows
+        with pytest.raises(WebSocketDisconnect) as refused:
+            with client.websocket_connect("/v1/ws", headers=ORIGIN):
+                pass
+    assert (refused.value.code, refused.value.reason) == (1008, "rate limit exceeded")
+
+
 def test_silent_connection_is_closed_after_the_auth_timeout(client: TestClient):
     with client.websocket_connect("/v1/ws", headers=ORIGIN) as websocket:
         with pytest.raises(WebSocketDisconnect) as closed:

@@ -1,28 +1,23 @@
-"""High-entropy device-token authentication.
+"""Device bearer tokens: issued once, stored only as a SHA-256 digest.
 
-The bootstrap token is generated from 256 bits of randomness, so a fast SHA-256
-hash is appropriate for server-side lookup.  This is intentionally not a human
-password; passwords would require a slow password hash such as Argon2id.
+A token carries 256 bits of randomness, so a fast hash is the right choice for
+lookup. This is not a human password; passwords would need a slow hash such as
+Argon2id.
 """
 
 from __future__ import annotations
 
 import hashlib
-import hmac
 import secrets
-from typing import Annotated
 
-from fastapi import Depends, HTTPException, Request, status
-from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from .models import Device
 
-_bearer = HTTPBearer(auto_error=False)
-
 
 def issue_device_token() -> tuple[str, str]:
+    """A new token and the digest to store; the token itself is shown only once."""
     token = secrets.token_urlsafe(32)
     return token, token_digest(token)
 
@@ -31,33 +26,13 @@ def token_digest(token: str) -> str:
     return hashlib.sha256(token.encode("utf-8")).hexdigest()
 
 
-BearerCredentials = Annotated[
-    HTTPAuthorizationCredentials | None,
-    Depends(_bearer),
-]
+def device_for_token(session: Session, token: str) -> Device | None:
+    """The active device holding this token. Revoked and unknown tokens look the same.
 
-
-def authenticated_device(
-    request: Request,
-    credentials: BearerCredentials,
-) -> Device:
-    if credentials is None or credentials.scheme.lower() != "bearer":
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="missing bearer token",
-            headers={"WWW-Authenticate": "Bearer"},
-        )
-    session: Session = request.state.db
-    digest = token_digest(credentials.credentials)
-    device = session.scalar(select(Device).where(Device.token_hash == digest))
+    The lookup is by digest, so its timing can only reveal something about a digest,
+    and choosing a token whose digest matches is a preimage attack on SHA-256.
+    """
+    device = session.scalar(select(Device).where(Device.token_hash == token_digest(token)))
     if device is None or device.revoked:
-        # A single response avoids revealing whether a token maps to a revoked device.
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="invalid bearer token",
-            headers={"WWW-Authenticate": "Bearer"},
-        )
-    # Constant-time equality is defensive even though the database selected the digest.
-    if not hmac.compare_digest(device.token_hash, digest):
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="invalid token")
+        return None
     return device

@@ -12,7 +12,13 @@ import threading
 import time
 from dataclasses import dataclass
 
-from fastapi import HTTPException, status
+
+class RateLimited(Exception):
+    """Too many requests for one key in the current window."""
+
+    def __init__(self, retry_after: int) -> None:
+        super().__init__(f"rate limit exceeded; retry after {retry_after} s")
+        self.retry_after = retry_after
 
 
 @dataclass
@@ -39,11 +45,8 @@ class FixedWindowLimiter:
                 return
             if window.count >= self.requests:
                 # Round up: a client that waits exactly this long must find the window over.
-                retry_after = max(1, math.ceil(self.window_seconds - (now - window.started_at)))
-                raise HTTPException(
-                    status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-                    detail="rate limit exceeded",
-                    headers={"Retry-After": str(retry_after)},
+                raise RateLimited(
+                    max(1, math.ceil(self.window_seconds - (now - window.started_at)))
                 )
             window.count += 1
 

@@ -9,22 +9,22 @@ import threading
 import time
 
 import pytest
-from fastapi import HTTPException
 from fastapi.testclient import TestClient
 from sqlalchemy import event, select, text
 from sqlalchemy.exc import IntegrityError, OperationalError
 from starlette.websockets import WebSocketDisconnect
 
-from secure_chat_foundation.api import app as app_module
 from secure_chat_foundation.api import rate_limit
-from secure_chat_foundation.api.app import INVITE_TOKEN_HEADER, create_app, uvicorn_options
+from secure_chat_foundation.api.app import create_app, uvicorn_options
 from secure_chat_foundation.api.db import create_database_engine, migrate
 from secure_chat_foundation.api.logs import JsonFormatter
 from secure_chat_foundation.api.models import AuditEvent, EncryptedMessage, utc_now
+from secure_chat_foundation.api.routers import health
 from secure_chat_foundation.api.websockets import ConnectionManager
 from secure_chat_foundation.config import Settings
 from secure_chat_foundation.crypto.identity import IdentityKeyPair
 from secure_chat_foundation.crypto.session import SessionState
+from secure_chat_foundation.wire import INVITE_TOKEN_HEADER
 
 INVITE = "invite-" + "a" * 40
 
@@ -121,11 +121,14 @@ def test_refused_invites_are_audited(invite_only):
 
 def test_registration_has_its_own_tight_rate_limit(make_settings):
     with TestClient(create_app(make_settings(registration_rate_limit=2))) as client:
-        statuses = [
-            client.post("/v1/devices/register", json=_bundle(f"device-{index}")).status_code
+        responses = [
+            client.post("/v1/devices/register", json=_bundle(f"device-{index}"))
             for index in range(3)
         ]
-    assert statuses == [201, 201, 429]
+    assert [response.status_code for response in responses] == [201, 201, 429]
+    refused = responses[-1]
+    assert refused.json() == {"detail": "rate limit exceeded"}
+    assert 1 <= int(refused.headers["retry-after"]) <= 60
 
 
 def test_liveness_and_readiness_probes(relay):
@@ -137,7 +140,7 @@ def test_readiness_fails_closed_without_leaking_details(relay, monkeypatch):
     def unreachable(_session):
         raise OperationalError("SELECT 1", {}, Exception("connection refused to 10.0.0.5"))
 
-    monkeypatch.setattr(app_module, "ping", unreachable)
+    monkeypatch.setattr(health, "ping", unreachable)
     response = relay.http.get("/readyz")
     assert response.status_code == 503
     assert response.json() == {"status": "unavailable"}
@@ -258,9 +261,9 @@ def test_retry_after_is_never_too_early(monkeypatch):
     limiter = rate_limit.FixedWindowLimiter(requests=1, window_seconds=60)
     limiter.check("203.0.113.7:register")
     clock.now += 20.3
-    with pytest.raises(HTTPException) as refused:
+    with pytest.raises(rate_limit.RateLimited) as refused:
         limiter.check("203.0.113.7:register")
-    retry_after = int(refused.value.headers["Retry-After"])
+    retry_after = refused.value.retry_after
     assert retry_after == 40
     clock.now += retry_after
     limiter.check("203.0.113.7:register")
@@ -354,6 +357,8 @@ def test_postgres_connections_fail_fast(monkeypatch):
         ("register", "INSERT INTO devices"),
         ("send", "INSERT INTO encrypted_messages"),
         ("revoke", "UPDATE devices"),
+        # A read leaves its transaction open: closing the session rolls it back.
+        ("inbox", "ROLLBACK"),
     ],
 )
 def test_a_slow_database_call_does_not_stall_other_requests(
@@ -372,13 +377,21 @@ def test_a_slow_database_call_does_not_stall_other_requests(
         ]
         reached = threading.Event()
 
+        def stall() -> None:
+            reached.set()
+            time.sleep(0.5)
+
         def slow(_conn, _cursor, statement, *_args):
             if statement.lstrip().upper().startswith(slow_statement.upper()):
-                reached.set()
-                time.sleep(0.5)
+                stall()
+
+        def slow_rollback(_conn):
+            if slow_statement == "ROLLBACK":
+                stall()
 
         engine = client.app.state.session_factory.kw["bind"]
         event.listen(engine, "before_cursor_execute", slow)
+        event.listen(engine, "rollback", slow_rollback)
 
         def operate() -> None:
             if operation == "register":
@@ -386,8 +399,10 @@ def test_a_slow_database_call_does_not_stall_other_requests(
             elif operation == "send":
                 envelope = SessionState.initiate(alice, bob.public_bundle()).encrypt(b"x")
                 client.post("/v1/messages", headers=_auth(tokens[0]), json=envelope.as_dict())
-            else:
+            elif operation == "revoke":
                 client.post("/v1/devices/me/revoke", headers=_auth(tokens[1]))
+            else:
+                client.get("/v1/messages/inbox", headers=_auth(tokens[1]))
 
         worker = threading.Thread(target=operate)
         worker.start()
@@ -397,4 +412,5 @@ def test_a_slow_database_call_does_not_stall_other_requests(
         waited = time.perf_counter() - started
         worker.join()
         event.remove(engine, "before_cursor_execute", slow)
+        event.remove(engine, "rollback", slow_rollback)
     assert waited < 0.25, f"/healthz waited {waited:.2f} s behind a slow database call"

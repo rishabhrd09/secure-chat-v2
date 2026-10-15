@@ -10,11 +10,9 @@ import httpx
 from secure_chat_foundation.crypto.identity import PublicBundle
 from secure_chat_foundation.crypto.session import EncryptedEnvelope
 from secure_chat_foundation.dispositions import Disposition, RejectReason
+from secure_chat_foundation.wire import INVITE_TOKEN_HEADER, LOOPBACK_HOSTS
 
 REQUEST_TIMEOUT_SECONDS = 10
-# A header name, not a secret.
-INVITE_TOKEN_HEADER = "X-Invite-Token"  # noqa: S105  # nosec B105
-_LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
 
 
 class DeviceRevoked(RuntimeError):
@@ -45,7 +43,7 @@ def require_secure_transport(server_url: str) -> None:
     parts = urlsplit(server_url)
     if parts.scheme == "https":
         return
-    if parts.scheme == "http" and parts.hostname in _LOOPBACK_HOSTS:
+    if parts.scheme == "http" and parts.hostname in LOOPBACK_HOSTS:
         return
     raise ValueError(
         f"refusing to send credentials to {server_url!r}: use https:// "

@@ -18,12 +18,13 @@ from urllib.parse import urlsplit
 
 from sqlalchemy.engine import make_url
 
+from secure_chat_foundation.wire import LOOPBACK_HOSTS
+
 Environment = Literal["development", "production"]
 LogFormat = Literal["json", "text"]
 
 # The invite token is a shared secret; 32 characters of base64/hex is >= 128 bits.
 MIN_INVITE_TOKEN_LENGTH = 32
-_LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
 _TRUE = frozenset({"1", "true", "yes", "on"})
 _FALSE = frozenset({"0", "false", "no", "off"})
 
@@ -122,7 +123,7 @@ class Settings:
             hostname = parts.hostname or ""
             if parts.scheme != "https":
                 problems.append(f"origin {origin!r} is not https")
-            elif hostname in _LOOPBACK_HOSTS or hostname.endswith(".localhost"):
+            elif hostname in LOOPBACK_HOSTS or hostname.endswith(".localhost"):
                 problems.append(f"origin {origin!r} is a loopback address")
         if not self.invite_token:
             problems.append(
