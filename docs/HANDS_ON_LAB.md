@@ -48,9 +48,9 @@ The demo shows the safety number, the ciphertext the relay stores, Bob decryptin
 | Stage | Claim |
 |---|---|
 | `compose up --wait` | Postgres, then migrations as the schema owner, then the relay, then Caddy, each healthy before the next starts |
-| Smoke test | TLS 1.3 only; HSTS; invite-only; members-only key directory; WSS first-frame auth; BOLA and sender-spoofing refused; E2EE round trip; purge on acknowledgement; revocation |
+| Smoke test | TLS 1.3 only; HSTS; invite-only; members-only key directory; WSS first-frame auth; BOLA and sender-spoofing refused; E2EE round trip; acknowledged messages leave the inbox; revocation |
 | Isolation | The relay cannot reach the internet, its root filesystem is read-only, and its database role cannot change the schema |
-| Drill | A backup restores every row after all of them are deleted |
+| Drill | After every row is deleted, the backup brings the data back (the device count must match) |
 | Leak gate | No secret or bearer token in any container log |
 
 **B2. Two devices through Caddy.**
@@ -104,7 +104,7 @@ Run each attack, note the response, then find the line that refuses it.
 | C2 | Enumerate the key directory | `curl -s -w ' %{http_code}\n' $R/v1/devices/alice-lab/bundle` | `401` | `api/routers/devices.py` `get_bundle` |
 | C3 | Oversized body | `head -c 300000 /dev/zero \| curl -s -o /dev/null -w '%{http_code}\n' --data-binary @- $R/v1/devices/register` | `413`, before the body is read: the relay refuses a declared size over 256 KiB, and Caddy cuts off any body that streams past 256 KB | `BodySizeLimit` in `api/middleware.py`; `request_body` in `deploy/Caddyfile` |
 | C4 | Downgrade to TLS 1.2 | `curl -s --tls-max 1.2 $R/healthz; echo $?` | exit code `35`: handshake refused | `deploy/Caddyfile` `protocols tls1.3` |
-| C5 | Brute-force invites | Run C1 eleven times in a minute | `429` from the eleventh, and every refusal is an `audit` line with outcome `denied_invite` | `registration_rate_limit` in `config.py` |
+| C5 | Brute-force invites | Run C1 eleven times in a minute | `429` from the eleventh. Each refusal before that is an `audit` line with outcome `denied_invite`; the 429s are refused before the invite check, so only the access log shows them | `registration_rate_limit` in `config.py` |
 | C6 | Change the schema as the relay | `dc exec -T -e PGPASSWORD="$(cat .rehearsal/secrets/db_app_password)" postgres psql "host=127.0.0.1 user=secure_chat_app dbname=secure_chat" -c 'DROP TABLE devices'` | `must be owner of table devices` | `deploy/postgres/initdb/10-roles.sh` |
 | C7 | Phone home from the relay | `dc exec -T relay python -c "import socket; socket.create_connection(('1.1.1.1', 443), timeout=3)"` | `Network is unreachable` | `internal: true` networks in `deploy/compose.yaml` |
 | C8 | Tamper with a state file | See below the table | `cannot unlock the state file: wrong passphrase, or the file was modified` | `client/store.py` (ADR-008) |
@@ -139,7 +139,7 @@ A control you have never seen fail is a control you cannot explain. Undo each ch
 
 - **"How do you know your logs don't leak secrets?"** A rehearsal gate searches every container log for every secret and for bearer-token patterns. It caught Caddy logging a custom header in plaintext; the fix is in the Caddyfile and the gate stops it coming back. (D1)
 - **"What happens if the app server is compromised?"** The relay has no route out, a read-only filesystem and no capabilities. Its database role cannot change the schema. The host's AWS role is unreachable from containers (IMDS hop limit 1). There is no plaintext or private key to steal; queued ciphertext and metadata are exposed. (C6, C7, threat model)
-- **"How do you deploy safely?"** Images are pinned by digest from a hash-locked build, scanned and signed. Migrations run as a separate privileged step after a fresh backup. Secrets are generated on the instance and never pass through CI or Terraform state. The whole stack is rehearsed in CI on every push.
+- **"How do you deploy safely?"** Images are pinned by digest from a hash-locked build, scanned and signed. Migrations run as a separate privileged step after a fresh backup. Secrets are generated on the instance and never pass through CI or Terraform state. CI rehearses the whole stack on every push to main and every pull request.
 - **"Post-quantum?"** The edge negotiates X25519MLKEM768 by default with any OpenSSL 3.5+ client, and C10 shows it. The E2EE layer is not post-quantum yet; that is Phase 6.
 - **"What would you do next?"** Ship logs to a SIEM with detection rules (`denied_invite` bursts, BOLA attempts, revocations), deploy from CI through OIDC, and move to device-bound tokens.
 

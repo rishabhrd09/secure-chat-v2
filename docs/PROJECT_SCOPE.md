@@ -1,5 +1,7 @@
 # Project scope: the smallest credible secure-chat portfolio
 
+> Historical: the scope of v1, written before v2. The current plan is [V2_ROADMAP.md](V2_ROADMAP.md).
+
 ## The portfolio statement
 
 > I refactored a college TLS/STARTTLS chat assignment into a focused secure-product engineering project. The result combines a Python/FastAPI ciphertext relay, an explicitly educational client-side E2EE protocol, TLS 1.3/mTLS fundamentals, authorization and replay defenses, a threat model, tests, and security-oriented CI. I deliberately separated demonstrable security engineering from unsupported production cryptography claims.

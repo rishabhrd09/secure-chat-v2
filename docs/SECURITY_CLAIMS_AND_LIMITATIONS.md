@@ -20,7 +20,7 @@ Every claim below is backed by code and an automated test or check. Items marked
 
 **Inbox robustness (v2)**
 - One bad envelope cannot block an inbox. Messages that fail parsing, session setup, authentication, replay, skip or revocation checks are quarantined, recorded without content, and acknowledged as rejected.
-- `sync` reads every inbox page.
+- `sync` reads up to 50 inbox pages per run and reports when more are waiting.
 - Messages from a peer whose key changed are held, not discarded, until the user verifies the new safety number.
 
 **Relay storage**
@@ -57,7 +57,7 @@ Every claim below is backed by code and an automated test or check. Items marked
 
 ## Deployment claims (Phase 1)
 
-Checked by `scripts/smoke_test.py` and `deploy/rehearse.sh` (locally and in CI on every push), and by `tests/test_config.py`, `tests/test_hardening.py`, `tests/test_migrations.py` and `tests/test_client_transport.py`.
+Checked by `scripts/smoke_test.py` and `deploy/rehearse.sh` (locally now; in CI on every push to main and every pull request once the repository is published), and by `tests/test_config.py`, `tests/test_hardening.py`, `tests/test_migrations.py` and `tests/test_client_transport.py`.
 
 **Transport**
 - The edge accepts TLS 1.3 only, and TLS 1.2 handshakes fail. It prefers the hybrid post-quantum group X25519MLKEM768, which OpenSSL 3.5+ clients negotiate by default, and still serves classical clients with X25519.
@@ -66,7 +66,7 @@ Checked by `scripts/smoke_test.py` and `deploy/rehearse.sh` (locally and in CI o
 
 **Access**
 - A production relay will not start unless registration is invite-only, origins are HTTPS, the database is PostgreSQL and trusted proxies are explicit.
-- The invite token is checked in constant time before the request body is read, rate-limited per IP, and every refusal is audited.
+- The invite token is checked in constant time before the request body is read, rate-limited per IP, and every wrong or missing invite is audited (requests over the rate limit are refused before that check).
 - Only registered devices can read the key directory.
 
 **Isolation and least privilege**
@@ -77,9 +77,9 @@ Checked by `scripts/smoke_test.py` and `deploy/rehearse.sh` (locally and in CI o
 
 **Operations**
 - No secret or bearer token appears in any container log. A gate searches every log for them.
-- Backups are verified before upload and are write-once for the host (no overwrite, no delete). A restore runs as the schema owner, never the superuser. A restore drill brings back every row after all of them are deleted.
-- A rotated invite token takes effect on the next deploy, and the old one stops working.
-- Images are built only from hash-pinned wheels, pinned by digest, scanned before they are signed, and deployed by digest.
+- Backups are verified before upload and are write-once for the host (no overwrite, no delete). A restore runs as the schema owner, never the superuser. A restore drill deletes every row, restores the backup and checks that the device count matches.
+- A rotated invite token takes effect on the next deploy, and the old one stops working. This was rehearsed by hand once; it is not one of the automated gates.
+- Images are built only from hash-pinned wheels and deployed by digest. Release images are scanned before they are signed; the server does not verify signatures yet, and the first deploy uses an image built on your laptop.
 
 ## Claims intentionally not made
 

@@ -30,7 +30,7 @@
 
 ### Added
 - **Production mode** (`SECURE_CHAT_ENV=production`) refuses to start with SQLite, non-HTTPS or loopback origins, no invite token, or `*` as a trusted proxy.
-- **Invite-only registration** (`SECURE_CHAT_INVITE_TOKEN`, `X-Invite-Token`), checked before the body is read, with its own rate limit and an audit event for every refusal. (ADR-013)
+- **Invite-only registration** (`SECURE_CHAT_INVITE_TOKEN`, `X-Invite-Token`), checked before the body is read, with its own rate limit and an audit event for every refused invite. (ADR-013)
 - **Alembic migrations** with a v2 baseline and `secure-chat-admin migrate`. A database created before migrations existed is refused rather than stamped, because its constraint names differ. Production migrates as a separate step under an owner role, and the relay uses a role without DDL. (ADR-014)
 - `/readyz`, JSON logs with request IDs, audit events mirrored to the log, no-store and nosniff headers, a request-body limit, and an hourly in-process retention purge.
 - Secrets can be read from files (`*_FILE`); `repr(Settings)` hides them.

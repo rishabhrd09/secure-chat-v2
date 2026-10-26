@@ -6,13 +6,13 @@ An end-to-end-encrypted messaging relay and client in Python, built and secured 
 
 ## Status
 
-**Phase 1 of the [v2 roadmap](docs/V2_ROADMAP.md) is built and rehearsed:** the relay is production-hardened and has a complete AWS deployment (Terraform, Caddy, PostgreSQL), a CI pipeline that rehearses that stack on every push, and a runbook. The first live deploy needs only an AWS account and a DuckDNS name: follow [`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md).
+**Phase 1 of the [v2 roadmap](docs/V2_ROADMAP.md) is built and rehearsed:** the relay is production-hardened and has a complete AWS deployment (Terraform, Caddy, PostgreSQL), a CI pipeline set up to rehearse that stack on every push to main and every pull request (it first runs when the repository is published), and a runbook. The first live deploy needs only an AWS account and a DuckDNS name: follow [`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md).
 
 | Phase 1 control | Evidence |
 |---|---|
 | TLS 1.3 only, hybrid post-quantum key exchange (X25519MLKEM768) preferred, HSTS | `scripts/smoke_test.py`; `openssl s_client` in the [lab](docs/HANDS_ON_LAB.md) |
 | The relay refuses unsafe production settings at startup | `tests/test_config.py`; CI image job |
-| Invite-only registration; only members can read the key directory | `tests/test_hardening.py`, [ADR-013](docs/adr/013-invite-only-registration.md) |
+| Invite-only registration; only members can read the key directory | `tests/test_hardening.py`, `tests/test_api.py`, [ADR-013](docs/adr/013-invite-only-registration.md) |
 | Alembic migrations, and a relay database role that cannot change the schema | `tests/test_migrations.py` (SQLite and PostgreSQL), rehearsal gate, [ADR-014](docs/adr/014-migrations-and-least-privilege-database-roles.md) |
 | The relay has no route to the internet, a read-only root and no capabilities; no SSH on the host | Rehearsal gate, `deploy/terraform/`, [ADR-012](docs/adr/012-single-host-aws-deployment.md) |
 | No secret or bearer token in any log | Rehearsal gate (it caught Caddy logging the invite header) |

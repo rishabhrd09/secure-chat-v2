@@ -103,13 +103,16 @@ sequenceDiagram
   C->>R: POST /v1/ws-ticket with the bearer token
   R-->>C: Single-use ticket, valid for 60 s
   C->>R: Open /v1/ws with no secrets in the URL
-  R->>R: Check Origin and the per-IP limit, then accept
-  C->>R: First frame with type auth and the ticket
-  alt Valid ticket within 5 s
-    R-->>C: ready
-    R-->>C: message_available hints
-  else Ticket in URL, missing, malformed, reused or expired
-    R--xC: Close with code 1008
+  alt Foreign Origin, ticket in the URL, or over the per-IP limit
+    R--xC: HTTP 403, the socket never opens
+  else Accepted
+    C->>R: First frame with type auth and the ticket
+    alt Valid ticket within 5 s
+      R-->>C: ready
+      R-->>C: message_available hints
+    else Missing, malformed, reused or expired ticket
+      R--xC: Close with code 1008
+    end
   end
 ```
 
@@ -167,7 +170,7 @@ flowchart TB
     app --> routers["routers/<br/>health · devices · messages · notifications"]
     routers --> deps["dependencies.py<br/>session · caller · shared state"]
     routers --> schemas["schemas.py"]
-    routers --> services["delivery · registration<br/>revocation · retention"]
+    routers --> services["delivery · inbox · registration<br/>revocation · retention"]
     deps --> guards["auth · tickets<br/>rate_limit · websockets"]
     admin["admin.py<br/>operator CLI"] --> services
     services & edge --> ops["audit · logs"]
@@ -208,7 +211,9 @@ flowchart TB
   end
   early --> middle --> late
   classDef done stroke-width:3px
-  class p0,p1 done
+  classDef partly stroke-width:2px,stroke-dasharray:5 3
+  class p0 done
+  class p1,p2 partly
 ```
 
 ## 10. Production deployment
@@ -237,7 +242,7 @@ flowchart TB
 
 ## 11. Release and deploy pipeline
 
-Nothing reaches the server unless it is pinned, scanned and rehearsed. Secrets never pass through CI.
+CI pins, scans and rehearses every change before it merges, and release images are scanned before they are signed. Two gaps remain: a release does not wait for CI, and the server does not verify image signatures yet. Secrets never pass through CI.
 
 ```mermaid
 flowchart TB

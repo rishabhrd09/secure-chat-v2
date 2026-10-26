@@ -1,7 +1,7 @@
 # Copy to terraform.tfvars (git-ignored) and fill in. See docs/DEPLOYMENT.md.
 domain = "yourname.duckdns.org"
 
-# Phase 1: leave relay_image unset. Phase 2: the digest you pushed, for example
+# First apply: leave relay_image unset. Second apply: the digest you pushed, for example
 # relay_image = "123456789012.dkr.ecr.ap-south-1.amazonaws.com/secure-chat-relay@sha256:<64 hex>"
 
 # Optional cost alert (AWS Budgets emails you):

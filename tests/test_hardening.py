@@ -15,6 +15,7 @@ from sqlalchemy.exc import IntegrityError, OperationalError
 from starlette.websockets import WebSocketDisconnect
 
 from secure_chat_foundation.api import rate_limit
+from secure_chat_foundation.api import websockets as relay_sockets
 from secure_chat_foundation.api.app import create_app, uvicorn_options
 from secure_chat_foundation.api.db import create_database_engine, migrate
 from secure_chat_foundation.api.logs import JsonFormatter
@@ -307,6 +308,26 @@ def test_a_hint_to_a_vanished_socket_does_not_fail_the_send():
     asyncio.run(scenario())
 
 
+def test_a_recipient_that_stops_reading_cannot_stall_the_sender(monkeypatch):
+    monkeypatch.setattr(relay_sockets, "NOTIFY_TIMEOUT_SECONDS", 0.05)
+
+    class StalledSocket:
+        async def send_json(self, payload):
+            await asyncio.sleep(10)
+
+    async def scenario() -> float:
+        manager = ConnectionManager()
+        socket = StalledSocket()
+        assert await manager.register("bob-device", socket)  # type: ignore[arg-type]
+        started = time.perf_counter()
+        await manager.notify("bob-device", {"type": "message_available", "message_id": 1})
+        elapsed = time.perf_counter() - started
+        assert await manager.register("bob-device", socket)  # the stalled socket was dropped
+        return elapsed
+
+    assert asyncio.run(scenario()) < 1
+
+
 def test_database_errors_do_not_carry_bound_values(database_url):
     engine = create_database_engine(database_url)
     try:
@@ -356,7 +377,7 @@ def test_postgres_connections_fail_fast(monkeypatch):
 def test_a_slow_database_call_does_not_stall_other_requests(
     make_settings, operation, slow_statement
 ):
-    # Measured before the fix: an unrelated /healthz waited 270 ms behind one slow
+    # Measured before the fix: an unrelated /healthz waited the whole 0.5 s of one slow
     # database call, because async handlers ran their database work on the event loop.
     with TestClient(create_app(make_settings())) as client:
         alice = IdentityKeyPair.generate("alice-device")

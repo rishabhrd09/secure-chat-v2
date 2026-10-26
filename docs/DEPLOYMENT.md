@@ -40,7 +40,7 @@ flowchart TB
 | Database | PostgreSQL 17 on an internal network, with two roles: the schema owner (migrations only) and the relay (rows only) | `deploy/postgres/initdb/10-roles.sh` |
 | Host | IMDSv2 with hop limit 1 (containers cannot use the instance role), daily security updates, no SSH | `deploy/terraform/compute.tf` |
 | AWS | Private VPC with 80/443 only, one KMS key for S3, SSM and ECR, a least-privilege instance role, and flow logs | `deploy/terraform/` |
-| Secrets | Generated on the instance at first boot and stored in SSM. They never pass through Terraform state, user-data, CI or your laptop | `deploy/bin/secure-chat-secrets` |
+| Secrets | Generated on the instance at first boot and stored in SSM. The database passwords never pass through Terraform state, user-data, CI or your laptop; the invite token is the one you fetch, to hand it out | `deploy/bin/secure-chat-secrets` |
 | Operations | Deploy, nightly verified backups to S3, restore, operator commands | `deploy/bin/`, `deploy/systemd/` |
 
 ## What it costs
@@ -97,7 +97,7 @@ The first apply creates everything except the instance: the network, the bucket,
 cd deploy/terraform
 cp terraform.tfvars.example terraform.tfvars    # set domain = "yourname.duckdns.org"
 terraform init
-terraform plan -out plan.tfplan                 # read it: about 30 resources, no instance yet
+terraform plan -out plan.tfplan                 # read it: about 40 resources, no instance yet
 terraform apply plan.tfplan
 terraform output elastic_ip
 ```
@@ -294,7 +294,7 @@ The SSM parameters were created by the instance, not by Terraform, so `destroy` 
 | Symptom | Likely cause | Check |
 |---|---|---|
 | `curl: (35)` TLS error right after launch | Caddy is still waiting for DNS or the certificate | `journalctl -u secure-chat`; `docker compose logs caddy`; does `dig` return the Elastic IP? |
-| Caddy logs `too many failed authorizations` | DNS did not point at the instance during validation | Wait an hour (Let's Encrypt rate limit), fix DNS, then `sudo systemctl restart secure-chat` |
+| Caddy logs `too many failed authorizations` | DNS did not point at the instance during validation | Wait an hour (Let's Encrypt rate limit) and fix DNS. Caddy retries by itself; to retry at once: `cd /opt/secure-chat/stack && sudo docker compose --env-file release.env restart caddy` |
 | 502 from Caddy | The relay is not healthy | `docker compose ps`; `docker compose logs relay migrate` |
 | The relay exits with `refusing to start in production` | An unsafe setting; the message lists each one | `docker compose logs relay` |
 | The relay exits with `SchemaOutdated` | Migrations did not run | `docker compose logs migrate` |

@@ -9,9 +9,9 @@ The relay needs a public HTTPS deployment that a reviewer can reproduce, costs a
 One EC2 instance (Graviton `t4g.small`, Amazon Linux 2023) runs a Docker Compose stack: Caddy → relay → PostgreSQL 17. Terraform creates everything; nothing is clicked in the console.
 
 - **Edge:** Caddy obtains Let's Encrypt certificates on its own, allows TLS 1.3 only, and offers X25519MLKEM768 (hybrid post-quantum) first. It sends HSTS, caps bodies at 256 KB, and has its admin API turned off.
-- **Isolation:** the relay and Postgres sit on Docker networks with `internal: true`, so they have no route out. Every container is read-only with all capabilities dropped. IMDSv2 with hop limit 1 keeps the instance role out of the containers' reach.
+- **Isolation:** the relay and Postgres sit on Docker networks with `internal: true`, so they have no route out. Every container is read-only and drops all Linux capabilities, adding back only what it needs: none for the relay and migrate, one for Caddy to bind ports 80 and 443, and five for the Postgres entrypoint. IMDSv2 with hop limit 1 keeps the instance role out of the containers' reach.
 - **Access:** no SSH and no port 22. Operators use SSM Session Manager and Run Command, which are authenticated and logged by AWS.
-- **Secrets:** the instance generates them on first boot and keeps them in SSM Parameter Store, encrypted with the stack's KMS key. Compose mounts them as files. They never pass through Terraform state, user-data, CI or a laptop.
+- **Secrets:** the instance generates them on first boot and keeps them in SSM Parameter Store, encrypted with the stack's KMS key. Compose mounts them as files. The database passwords never pass through Terraform state, user-data, CI or a laptop. The invite token is the exception by design: you fetch it to hand it out, and a rotation generates the new one on your laptop.
 - **Configuration:** Terraform uploads the stack files to S3. `secure-chat-deploy` syncs them, pulls images by digest, backs up, migrates and recreates what changed. Rolling out a change is `terraform apply` plus one Run Command.
 - **Two-phase apply:** the Elastic IP exists before the instance, so DNS points at it before Caddy asks Let's Encrypt. That avoids failed validations, which count against rate limits.
 
