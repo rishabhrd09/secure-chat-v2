@@ -87,7 +87,7 @@ Guardrails:
 ./deploy/rehearse.sh
 ```
 
-This builds the image and starts the production stack on your machine. Caddy signs certificates with its own local CA instead of Let's Encrypt. The script then runs 61 end-to-end checks through Caddy (every endpoint, with its main error responses), checks isolation and database privileges, runs a backup-and-restore drill, and fails if any secret or bearer token appears in any log. If it passes here, the stack is right; what is left is AWS and DNS. `./deploy/rehearse.sh down` removes it.
+This builds the image and starts the production stack on your machine. Caddy signs certificates with its own local CA instead of Let's Encrypt. The script then runs 61 end-to-end checks through Caddy (every endpoint, with its main error responses), checks isolation and database privileges, runs a backup-and-restore drill, rotates the invite token, and fails if any secret or bearer token appears in any log. If it passes here, the stack is right; what is left is AWS and DNS. `./deploy/rehearse.sh down` removes it.
 
 ## Step 2: create the infrastructure (first apply)
 
@@ -125,7 +125,7 @@ echo "relay_image = \"$REPO@$(docker buildx imagetools inspect "$REPO:$TAG" --fo
 docker logout "${REPO%%/*}"
 ```
 
-Once the repository is on GitHub, the release workflow (`.github/workflows/release.yml`) builds for amd64 and arm64, pushes to GHCR, scans and signs the image, and prints the `relay_image` line in the job summary. Make the GHCR package public, or the instance cannot pull it.
+Once the repository is on GitHub, the release workflow (`.github/workflows/release.yml`) runs every CI check, then builds for amd64 and arm64, pushes to GHCR, scans and signs the image, and prints the `relay_image` line in the job summary. Make the GHCR package public, or the instance cannot pull it.
 
 ## Step 5: launch the relay (second apply)
 
@@ -215,7 +215,7 @@ aws ssm put-parameter --region ap-south-1 --name /secure-chat/invite_token --typ
 eval "$(terraform output -raw deploy_command)"
 ```
 
-The deploy notices that the secret changed and recreates the relay. The old token stops working; registered devices are unaffected.
+The deploy notices that the secret changed and recreates the relay. The old token stops working; registered devices are unaffected. `deploy/rehearse.sh` checks exactly this on every run.
 
 ### Revoke a lost device
 

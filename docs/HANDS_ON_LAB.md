@@ -50,7 +50,8 @@ The demo shows the safety number, the ciphertext the relay stores, Bob decryptin
 | `compose up --wait` | Postgres, then migrations as the schema owner, then the relay, then Caddy, each healthy before the next starts |
 | Smoke test | TLS 1.3 only; HSTS; invite-only; members-only key directory; WSS first-frame auth; BOLA and sender-spoofing refused; E2EE round trip; acknowledged messages leave the inbox; revocation |
 | Isolation | The relay cannot reach the internet, its root filesystem is read-only, and its database role cannot change the schema |
-| Drill | After every row is deleted, the backup brings the data back (the device count must match) |
+| Drill | After every row is deleted, the backup brings the data back (every table's row count and contents must match) |
+| Rotation | A new invite token and a redeploy recreate the relay: the old token gets 403, the new one passes the invite check |
 | Leak gate | No secret or bearer token in any container log |
 
 **B2. Two devices through Caddy.**
@@ -104,7 +105,7 @@ Run each attack, note the response, then find the line that refuses it.
 | C2 | Enumerate the key directory | `curl -s -w ' %{http_code}\n' $R/v1/devices/alice-lab/bundle` | `401` | `api/routers/devices.py` `get_bundle` |
 | C3 | Oversized body | `head -c 300000 /dev/zero \| curl -s -o /dev/null -w '%{http_code}\n' --data-binary @- $R/v1/devices/register` | `413`, before the body is read: the relay refuses a declared size over 256 KiB, and Caddy cuts off any body that streams past 256 KB | `BodySizeLimit` in `api/middleware.py`; `request_body` in `deploy/Caddyfile` |
 | C4 | Downgrade to TLS 1.2 | `curl -s --tls-max 1.2 $R/healthz; echo $?` | exit code `35`: handshake refused | `deploy/Caddyfile` `protocols tls1.3` |
-| C5 | Brute-force invites | Run C1 eleven times in a minute | `429` from the eleventh. Each refusal before that is an `audit` line with outcome `denied_invite`; the 429s are refused before the invite check, so only the access log shows them | `registration_rate_limit` in `config.py` |
+| C5 | Brute-force invites | Run C1 eleven times in a minute | `429` from the eleventh registration attempt in that minute (sooner if B2 or C1 ran in the same minute: they count too). Each refusal before that is an `audit` line with outcome `denied_invite`; the 429s are refused before the invite check, so only the access log shows them | `registration_rate_limit` in `config.py` |
 | C6 | Change the schema as the relay | `dc exec -T -e PGPASSWORD="$(cat .rehearsal/secrets/db_app_password)" postgres psql "host=127.0.0.1 user=secure_chat_app dbname=secure_chat" -c 'DROP TABLE devices'` | `must be owner of table devices` | `deploy/postgres/initdb/10-roles.sh` |
 | C7 | Phone home from the relay | `dc exec -T relay python -c "import socket; socket.create_connection(('1.1.1.1', 443), timeout=3)"` | `Network is unreachable` | `internal: true` networks in `deploy/compose.yaml` |
 | C8 | Tamper with a state file | See below the table | `cannot unlock the state file: wrong passphrase, or the file was modified` | `client/store.py` (ADR-008) |

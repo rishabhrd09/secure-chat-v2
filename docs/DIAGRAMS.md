@@ -242,7 +242,7 @@ flowchart TB
 
 ## 11. Release and deploy pipeline
 
-CI pins, scans and rehearses every change before it merges, and release images are scanned before they are signed. Two gaps remain: a release does not wait for CI, and the server does not verify image signatures yet. Secrets never pass through CI.
+CI pins, scans and rehearses every change before it merges, and release images are scanned before they are signed. A release runs every CI check on its commit before it builds. One gap remains: the server does not verify image signatures yet. Secrets never pass through CI.
 
 ```mermaid
 flowchart TB
@@ -250,11 +250,12 @@ flowchart TB
     direction LR
     push["Push"] --> tests["Tests on SQLite and Postgres<br/>lint, types, audits"]
     push --> scans["Image and IaC scans"]
-    push --> rehearsal["Production rehearsal<br/>smoke, isolation, restore, leak gate"]
+    push --> rehearsal["Production rehearsal<br/>smoke, isolation, restore, rotation, leak gate"]
   end
   subgraph release["A release tag"]
     direction LR
-    build["Build amd64 + arm64<br/>SBOM, provenance"] --> scan{{"Scan the<br/>pushed digest"}}
+    ci["Every CI job<br/>on that commit"] --> build["Build amd64 + arm64<br/>SBOM, provenance"]
+    build --> scan{{"Scan the<br/>pushed digest"}}
     scan -- clean --> sign["cosign keyless<br/>signature"]
     scan -- "fixable high<br/>or critical" --> stop["Not signed"]
   end

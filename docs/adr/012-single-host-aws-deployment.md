@@ -29,4 +29,4 @@ One EC2 instance (Graviton `t4g.small`, Amazon Linux 2023) runs a Docker Compose
 - No high availability. A host failure means downtime until `terraform apply -replace` and a restore (RTO about 30 minutes; RPO one day of backups, plus pre-deploy backups).
 - Root on the host means control of the relay. It still does not expose message plaintext or client keys (ADR-002), and it cannot rewrite or delete the backup history: it can only add backups.
 - The AWS-managed `AmazonSSMManagedInstanceCore` policy allows reading any SSM parameter in the account, so the stack should run in a dedicated account.
-- Each control is verified by `deploy/rehearse.sh` locally and in CI: the smoke test, isolation and privilege checks, the restore drill and the leak gate.
+- Each control is verified by `deploy/rehearse.sh` locally and in CI: the smoke test, isolation and privilege checks, the restore drill, the invite rotation and the leak gate.

@@ -213,7 +213,7 @@ The client validates Bob's SAN, both sides require certificates from the private
 
 **Deployed stack (`deploy/rehearse.sh`, in CI)**
 - 61 end-to-end checks through Caddy, covering every endpoint and its main error responses: TLS, headers, invite-only, the key directory, WSS rules, BOLA, spoofing, idempotency, paging, the E2EE round trip, revocation;
-- isolation and database least privilege; backup and restore drill; no secrets in any log.
+- isolation and database least privilege; a backup and restore drill that compares every table; an invite-token rotation; no secrets in any log.
 
 **TLS lab**
 - TCP framing, TLS 1.3 mutual authentication, hostname validation, strict downgrade abort.

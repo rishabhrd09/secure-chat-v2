@@ -27,6 +27,12 @@
   - The Postgres health check could pass during first-time initialisation; it now checks over TCP.
   - A Docker restart (a security update) would have stopped and redeployed the stack. The unit no longer depends on `docker.service` that way, and a reboot starts the last deployed release instead of pulling in undeployed changes.
   - `gw_priority` needs Docker 28, but Amazon Linux 2023 ships Docker 25; it is gone.
+- Found by the final completeness pass and fixed, each with a test or a rehearsal gate:
+  - **An unexpected error was answered from outside the edge middleware:** a 500 with no request ID and none of the no-store headers, logged without the ID. The middleware now answers with a generic JSON 500 and logs the error under the same request ID.
+  - **A release did not wait for CI**, so an image could be built from a commit that fails its tests. The release workflow now runs every CI job on the tagged commit first.
+  - The restore drill compared only the device count. It now compares every table's row count and a digest of its rows.
+  - Invite rotation had been checked by hand once. The rehearsal now rotates the token, redeploys the relay, and requires a 403 for the old token and a pass for the new one.
+  - **`certifi` 2026.7.22 had a published advisory** (PYSEC-2026-4320), found by `pip-audit`; the lock file now pins 2026.10.23.
 
 ### Added
 - **Production mode** (`SECURE_CHAT_ENV=production`) refuses to start with SQLite, non-HTTPS or loopback origins, no invite token, or `*` as a trusted proxy.
@@ -37,6 +43,7 @@
 - The deployment: a hardened Alpine image built from hash-pinned wheels; a Compose stack (Caddy with TLS 1.3 and hybrid post-quantum key exchange, the relay, PostgreSQL 17) with internal networks and read-only containers; host scripts for deploy, secrets, backup, restore and operator commands; systemd units; Terraform for AWS. (ADR-012)
 - `scripts/smoke_test.py` (61 end-to-end checks against a live relay: every endpoint, with its main error responses) and `deploy/rehearse.sh` (the production stack locally, with isolation, restore and leak gates).
 - CI: the tests on PostgreSQL, coverage, image and IaC scans, the rehearsal, Terraform and ShellCheck. A secret scan of every commit (gitleaks), which fails if git refused the checkout and nothing was scanned. A complexity limit (mccabe, 10). A release workflow that scans, then signs, with SBOM and provenance. CodeQL. Dependabot with a cooldown. Every action is SHA-pinned.
+- CI lints the workflows with actionlint and zizmor (images pinned by digest).
 - `docs/DEPLOYMENT.md`, `docs/HANDS_ON_LAB.md`, ADRs 012–014, deployment sections in the threat model and claims.
 - ADR-015: device tokens last until the device is revoked, and why that is safe for now.
 

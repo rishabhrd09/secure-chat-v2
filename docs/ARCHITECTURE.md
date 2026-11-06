@@ -124,7 +124,7 @@ A candidate receive state is computed first. It is committed only after AES-GCM 
 | `POST` | `/v1/ws-ticket` | create a single-use real-time connection ticket |
 | `WSS` | `/v1/ws` | after a first-frame `{"type": "auth", "ticket": ...}`, receive `message_available` notifications |
 
-Bundle lookups and sends for a revoked device return `410 Gone`. Operator tasks (`migrate`, `purge`, `revoke-device`) run through `secure-chat-admin` against the database, not the API. `GET /healthz` (liveness) and `GET /readyz` (database reachable) serve the container health checks. Every response from the relay's routes carries an `X-Request-ID` and `Cache-Control: no-store`. An unexpected 500 is produced outside that middleware and has neither; Caddy still adds its own security headers.
+Bundle lookups and sends for a revoked device return `410 Gone`. Operator tasks (`migrate`, `purge`, `revoke-device`) run through `secure-chat-admin` against the database, not the API. `GET /healthz` (liveness) and `GET /readyz` (database reachable) serve the container health checks. Every response from the relay's routes carries an `X-Request-ID` and `Cache-Control: no-store`. An unexpected error becomes a generic 500 inside that middleware, so it carries both; the details go to the log under the same request ID.
 
 ## Why TLS is still required
 
