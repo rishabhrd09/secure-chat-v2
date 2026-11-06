@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Rehearse the production deployment on this machine (Docker or Colima):
 # build the image, generate throwaway secrets, start the production stack with
-# Caddy's local CA, run the smoke test, then a backup-and-restore drill.
+# Caddy's local CA, run the smoke test, then the isolation checks, a
+# backup-and-restore drill, an invite-token rotation and the log leak gate.
 #
 #   deploy/rehearse.sh          everything above
 #   deploy/rehearse.sh down     stop the rehearsal and delete its data
@@ -25,9 +26,36 @@ compose() {
   docker compose --project-directory "$STACK_DIR" --env-file "$ENV_FILE" "$@"
 }
 
-count_devices() {
+# As in bin/secure-chat-deploy: the relay reads its secrets at start, so their hash
+# is a container label, and a rotated secret makes `up` recreate the relay.
+secrets_sha256() {
+  cat "$work/secrets/invite_token" "$work/secrets/db_app_password" | shasum -a 256 | cut -d ' ' -f 1
+}
+
+# One line per table: name, row count and a digest of every row, so the restore
+# drill notices a table that comes back empty, short or altered.
+table_fingerprints() {
   compose exec -T --user postgres postgres \
-    psql --dbname=secure_chat --tuples-only --no-align --command="SELECT count(*) FROM devices"
+    psql --dbname=secure_chat --tuples-only --no-align --quiet <<'SQL'
+SELECT format(
+  'SELECT %L, count(*), md5(coalesce(string_agg(t::text, %L ORDER BY t::text), %L)) FROM public.%I t',
+  tablename, E'\n', '', tablename)
+FROM pg_tables WHERE schemaname = 'public' ORDER BY tablename
+\gexec
+SQL
+}
+
+# The status of an empty registration through Caddy with this invite token: 403
+# means the token was refused, 422 that it passed and only the body failed. The
+# token goes in a header file, never on a command line.
+registration_status() {
+  local status
+  (umask 077 && printf 'X-Invite-Token: %s\n' "$1" >"$work/invite.header")
+  status=$(curl -s -o /dev/null -w '%{http_code}' --cacert "$work/caddy-root.crt" \
+    -H @"$work/invite.header" -H 'content-type: application/json' -d '{}' \
+    https://localhost:8443/v1/devices/register)
+  rm -f "$work/invite.header"
+  printf '%s' "$status"
 }
 
 main() {
@@ -60,6 +88,8 @@ EOF
       chmod 0644 "$work/secrets/$name"
     fi
   done
+  SECRETS_SHA256=$(secrets_sha256)
+  export SECRETS_SHA256
 
   echo "==> starting the production stack (Caddy with its local CA)"
   compose up --detach --wait --quiet-pull 2>/dev/null
@@ -98,29 +128,45 @@ EOF
   echo "==> backup and restore drill"
   "$here/bin/secure-chat-backup"
   local before after
-  before=$(count_devices)
+  before=$(table_fingerprints)
   compose exec -T --user postgres postgres \
     psql --dbname=secure_chat --quiet --command="TRUNCATE audit_events, encrypted_messages, devices"
   "$here/bin/secure-chat-restore"
-  after=$(count_devices)
-  if [ "$before" != "$after" ]; then
-    echo "restore drill FAILED: $before devices before, $after after" >&2
+  after=$(table_fingerprints)
+  if [ -z "$before" ] || [ "$before" != "$after" ]; then
+    echo "restore drill FAILED: the tables differ from the backup (table|rows|digest)" >&2
+    diff <(printf '%s\n' "$before") <(printf '%s\n' "$after") >&2 || true
     return 1
   fi
-  echo "restore drill passed: $after devices back after deleting every row"
+  echo "restore drill passed: after deleting every row, each table matches the backup"
+  printf '%s\n' "$after" | awk -F '|' '{ printf "  %-18s %s rows\n", $1, $2 }'
 
   echo "==> an invited registration that fails at the proxy (relay stopped)"
   # Error paths log differently from successful requests: make one happen, so the
   # leak gate below also covers Caddy's error log.
   compose stop relay >/dev/null 2>&1
-  (umask 077 && printf 'X-Invite-Token: %s\n' "$(cat "$work/secrets/invite_token")" >"$work/invite.header")
-  local status
-  status=$(curl -s -o /dev/null -w '%{http_code}' --cacert "$work/caddy-root.crt" \
-    -H @"$work/invite.header" -H 'content-type: application/json' -d '{}' \
-    https://localhost:8443/v1/devices/register)
-  rm -f "$work/invite.header"
-  echo "the proxy answered $status while the relay was down"
+  echo "the proxy answered $(registration_status "$(cat "$work/secrets/invite_token")") while the relay was down"
   compose up --detach --wait relay >/dev/null 2>&1
+
+  echo "==> invite token rotation (the runbook: a new secret, then a redeploy)"
+  local old_invite status
+  old_invite=$(cat "$work/secrets/invite_token")
+  openssl rand -hex 32 | tr -d '\n' >"$work/secrets/.invite_token.new"
+  chmod 0644 "$work/secrets/.invite_token.new"
+  mv -f "$work/secrets/.invite_token.new" "$work/secrets/invite_token"
+  SECRETS_SHA256=$(secrets_sha256)
+  compose up --detach --wait relay >/dev/null 2>&1
+  status=$(registration_status "$old_invite")
+  if [ "$status" != 403 ]; then
+    echo "FAIL: after the rotation the old invite token got $status, not 403" >&2
+    return 1
+  fi
+  status=$(registration_status "$(cat "$work/secrets/invite_token")")
+  if [ "$status" != 422 ]; then
+    echo "FAIL: after the rotation the new invite token got $status, not 422" >&2
+    return 1
+  fi
+  echo "the relay was recreated: the old invite token is refused (403), the new one passes (422 for the empty body)"
 
   echo "==> no secret appears in any container log"
   local logs leaked=0
@@ -131,6 +177,10 @@ EOF
       leaked=1
     fi
   done
+  if printf '%s' "$logs" | grep -qF "$old_invite"; then
+    echo "LEAK: the rotated-out invite token appears in the logs" >&2
+    leaked=1
+  fi
   if printf '%s' "$logs" | grep -qE 'Bearer [A-Za-z0-9_-]{20,}'; then
     echo "LEAK: a bearer token appears in the logs" >&2
     leaked=1
