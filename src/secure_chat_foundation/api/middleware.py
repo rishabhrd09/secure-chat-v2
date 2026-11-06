@@ -12,6 +12,7 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 from .logs import REQUEST_ID, request_id_from
 
 ACCESS_LOGGER = logging.getLogger("secure_chat_foundation.access")
+ERROR_LOGGER = logging.getLogger("secure_chat_foundation.api")
 # Probes are polled every few seconds; successful ones are not worth a log line.
 PROBE_PATHS = frozenset({"/healthz", "/readyz"})
 API_RESPONSE_HEADERS = {
@@ -26,7 +27,8 @@ class EdgeMiddleware:
     """Give every request an ID, add the API's security headers, log one access line.
 
     The access line holds the route template rather than the raw path (it
-    aggregates well and logs less), never headers or bodies.
+    aggregates well and logs less), never headers or bodies. An unexpected error
+    becomes a generic 500 here, so it carries the ID and headers too.
     """
 
     def __init__(self, app: ASGIApp) -> None:
@@ -40,11 +42,13 @@ class EdgeMiddleware:
         token = REQUEST_ID.set(request_id)
         started = time.perf_counter()
         status = 500
+        response_started = False
 
         async def send_with_headers(message: Message) -> None:
-            nonlocal status
+            nonlocal status, response_started
             if message["type"] == "http.response.start":
                 status = message["status"]
+                response_started = True
                 headers = MutableHeaders(scope=message)
                 headers["X-Request-ID"] = request_id
                 for name, value in API_RESPONSE_HEADERS.items():
@@ -53,6 +57,15 @@ class EdgeMiddleware:
 
         try:
             await self.app(scope, receive, send_with_headers)
+        except Exception:
+            if response_started:
+                raise
+            # Otherwise Starlette's last-resort 500 is sent from outside this
+            # middleware, without the request ID or the headers above.
+            ERROR_LOGGER.exception(
+                "unhandled error", extra={"request_id": request_id, "event": "unhandled_error"}
+            )
+            await _error_response(scope, receive, send_with_headers, 500, "internal server error")
         finally:
             if scope["path"] not in PROBE_PATHS or status >= 400:
                 client = scope.get("client")

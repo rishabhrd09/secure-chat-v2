@@ -147,6 +147,25 @@ def test_every_response_carries_a_request_id_and_no_store_headers(relay):
     assert forged.headers["x-request-id"] != "two words"
 
 
+def test_an_unexpected_error_is_a_generic_500_that_keeps_the_request_id(relay, monkeypatch, caplog):
+    def bug(_session):
+        raise RuntimeError("internal detail at 10.0.0.5")
+
+    monkeypatch.setattr(health, "ping", bug)
+    caplog.set_level(logging.ERROR, logger="secure_chat_foundation")
+    response = relay.http.get("/readyz", headers={"X-Request-ID": "caddy-5xx"})
+    assert response.status_code == 500
+    assert response.json() == {"detail": "internal server error"}
+    assert response.headers["x-request-id"] == "caddy-5xx"
+    assert response.headers["cache-control"] == "no-store"
+    assert response.headers["x-content-type-options"] == "nosniff"
+
+    # The details go to the log, under the ID the client was given.
+    [error] = [r for r in caplog.records if r.__dict__.get("event") == "unhandled_error"]
+    assert error.__dict__["request_id"] == "caddy-5xx"
+    assert "10.0.0.5" in JsonFormatter().format(error)
+
+
 def test_access_and_audit_logs_are_json_and_hold_no_secrets(make_settings, caplog):
     caplog.set_level(logging.INFO, logger="secure_chat_foundation")
     with TestClient(create_app(make_settings(invite_token=INVITE))) as client:
