@@ -147,10 +147,14 @@ jobs:
             -e GIT_CONFIG_VALUE_0=/repo -v "$PWD:/repo:ro" "$GITLEAKS_IMAGE" \
             git /repo --redact --no-banner --no-color 2>&1 | tee "$RUNNER_TEMP/gitleaks.log"
           scanned=$(sed -n 's/.* \([0-9][0-9]*\) commits scanned.*/\1/p' "$RUNNER_TEMP/gitleaks.log")
-          if [ "${scanned:-0}" -eq 0 ]; then
-            echo "gitleaks scanned no commits" >&2
+          # gitleaks reads `git log -p --full-history --all --diff-filter=tuxdb`, which
+          # skips merges, empty and delete-only commits: it must have read all of those.
+          expected=$(git log --all --full-history --diff-filter=tuxdb --format=%H | wc -l | tr -d ' ')
+          if [ "${scanned:-0}" -lt "$expected" ]; then
+            echo "gitleaks scanned ${scanned:-0} of $expected commits" >&2
             exit 1
           fi
+          echo "gitleaks scanned all $expected commits"
 
   infrastructure:
     name: Terraform, shell scripts and workflows
