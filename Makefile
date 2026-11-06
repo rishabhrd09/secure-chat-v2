@@ -39,7 +39,7 @@ audit: ## Run source and dependency checks
 
 lock: ## Re-pin the container's dependencies with hashes (needs uv)
 	uv pip compile pyproject.toml --extra postgres --universal --python-version 3.12 --generate-hashes --no-header --quiet -o requirements/runtime.txt
-	printf 'setuptools>=69\n' | uv pip compile - --universal --python-version 3.12 --generate-hashes --no-header --quiet -o requirements/build.txt
+	printf 'setuptools>=77\n' | uv pip compile - --universal --python-version 3.12 --generate-hashes --no-header --quiet -o requirements/build.txt
 
 demo: ## Run the complete in-process Alice/Bob demo
 	$(EXPORT) $(PY) scripts/demo_in_process.py
