@@ -1,9 +1,10 @@
 name: Release image
 
-# Builds the relay image for amd64 and arm64, pushes it to GitHub Container
-# Registry, scans the pushed digest, and only then signs it (Sigstore, keyless).
-# An image that fails the scan is never signed. The job summary prints the
-# relay_image value to give Terraform.
+# Runs every CI job on the commit being released, then builds the relay image
+# for amd64 and arm64, pushes it to GitHub Container Registry, scans the pushed
+# digest, and only then signs it (Sigstore, keyless). A commit that fails CI is
+# never built, and an image that fails the scan is never signed. The job summary
+# prints the relay_image value to give Terraform.
 on:
   push:
     tags: ["v*"]
@@ -18,8 +19,18 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  checks:
+    name: CI on the released commit
+    # A called workflow always comes from the caller's commit, never from files on
+    # the runner. zizmor prefers GitHub's newer "$/" form, which actionlint 1.7.12
+    # rejects; switch once actionlint accepts it.
+    uses: ./.github/workflows/ci.yml # zizmor: ignore[self-repository]
+    permissions:
+      contents: read
+
   image:
     name: Build, scan, sign
+    needs: checks
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
