@@ -33,6 +33,8 @@
   - The restore drill compared only the device count. It now compares every table's row count and a digest of its rows.
   - Invite rotation had been checked by hand once. The rehearsal now rotates the token, redeploys the relay, and requires a 403 for the old token and a pass for the new one.
   - **`certifi` 2026.7.22 had a published advisory** (PYSEC-2026-4320), found by `pip-audit`; the lock file now pins 2026.10.23.
+  - The secret scan failed only when it read no commits at all. It now fails unless it read every commit that `git log` lists with gitleaks' own filter; one local run had reported 6 of 43.
+  - `project.license` was a TOML table, which setuptools stops accepting on 2027-02-18 (CI's editable install takes the newest setuptools). It is the SPDX string `MIT` now, and the build needs setuptools 77 or newer.
 
 ### Added
 - **Production mode** (`SECURE_CHAT_ENV=production`) refuses to start with SQLite, non-HTTPS or loopback origins, no invite token, or `*` as a trusted proxy.
@@ -42,7 +44,7 @@
 - Secrets can be read from files (`*_FILE`); `repr(Settings)` hides them.
 - The deployment: a hardened Alpine image built from hash-pinned wheels; a Compose stack (Caddy with TLS 1.3 and hybrid post-quantum key exchange, the relay, PostgreSQL 17) with internal networks and read-only containers; host scripts for deploy, secrets, backup, restore and operator commands; systemd units; Terraform for AWS. (ADR-012)
 - `scripts/smoke_test.py` (61 end-to-end checks against a live relay: every endpoint, with its main error responses) and `deploy/rehearse.sh` (the production stack locally, with isolation, restore and leak gates).
-- CI: the tests on PostgreSQL, coverage, image and IaC scans, the rehearsal, Terraform and ShellCheck. A secret scan of every commit (gitleaks), which fails if git refused the checkout and nothing was scanned. A complexity limit (mccabe, 10). A release workflow that scans, then signs, with SBOM and provenance. CodeQL. Dependabot with a cooldown. Every action is SHA-pinned.
+- CI: the tests on PostgreSQL, coverage, image and IaC scans, the rehearsal, Terraform and ShellCheck. A secret scan of every commit (gitleaks), which fails unless it read every commit git lists for it (none are read when git refuses the checkout). A complexity limit (mccabe, 10). A release workflow that scans, then signs, with SBOM and provenance. CodeQL. Dependabot with a cooldown. Every action is SHA-pinned.
 - CI lints the workflows with actionlint and zizmor (images pinned by digest).
 - `docs/DEPLOYMENT.md`, `docs/HANDS_ON_LAB.md`, ADRs 012–014, deployment sections in the threat model and claims.
 - ADR-015: device tokens last until the device is revoked, and why that is safe for now.
