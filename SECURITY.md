@@ -2,7 +2,7 @@
 
 This repository is an educational portfolio project. A personal deployment may be running (see `docs/DEPLOYMENT.md`), but it is not a service for others to rely on.
 
-Please report suspected vulnerabilities privately to the repository owner rather than publishing working exploits against a live deployment. Include the affected component, reproduction steps, security impact, and a suggested remediation when possible.
+Please report suspected vulnerabilities privately, through GitHub: on the repository's **Security** tab, choose **Report a vulnerability**. Only the owner sees the report. Do not open a public issue or publish a working exploit against a live deployment. Include the affected component, reproduction steps, security impact, and a suggested remediation when possible.
 
 Never submit real credentials, private keys, message plaintext, bearer tokens, or database dumps in an issue. Generated client state and `tls_lab/pki/out/` are intentionally git-ignored.
 
