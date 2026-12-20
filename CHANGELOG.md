@@ -35,6 +35,7 @@
   - **`certifi` 2026.7.22 had a published advisory** (PYSEC-2026-4320), found by `pip-audit`; the lock file now pins 2026.10.23.
   - The secret scan failed only when it read no commits at all. It now fails unless it read every commit that `git log` lists with gitleaks' own filter; one local run had reported 6 of 43.
   - `project.license` was a TOML table, which setuptools stops accepting on 2027-02-18 (CI's editable install takes the newest setuptools). It is the SPDX string `MIT` now, and the build needs setuptools 77 or newer.
+  - **`opentelemetry-api` 1.45.1, which FastAPI pulls in, had a published advisory** (CVE-2026-126360), found when every check was re-run six weeks later. The lock file now pins 1.45.3, the newest patch outside the seven-day cooldown.
 
 ### Added
 - **Production mode** (`SECURE_CHAT_ENV=production`) refuses to start with SQLite, non-HTTPS or loopback origins, no invite token, or `*` as a trusted proxy.
