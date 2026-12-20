@@ -4,7 +4,9 @@
 # Base images are pinned by digest; Dependabot proposes updates (.github/dependabot.yml).
 # Alpine rather than Debian slim: on 2026-10-14 Trivy found 1 medium issue here against
 # 166 (44 high, none fixable) in python:3.12-slim-trixie, mostly in OS packages the relay never uses.
-ARG PYTHON_IMAGE=python:3.12-alpine3.24@sha256:1b668429b3511ab407d8e00648891631b0b1a4d7e15e3ca70f38ab5b91ad4ab4
+# The official image is rebuilt less often than Alpine ships security fixes (on 2026-12-21 the
+# newest one still had 34 fixable high findings), so the runtime stage applies them.
+ARG PYTHON_IMAGE=python:3.12-alpine3.24@sha256:c5ba3deef00c7758561a0f03c26f44f10589263d40e732b8748e0d1f38f6dd89
 
 FROM ${PYTHON_IMAGE} AS build
 ENV PIP_DISABLE_PIP_VERSION_CHECK=1 \
@@ -29,8 +31,10 @@ LABEL org.opencontainers.image.title="secure-chat-relay" \
       org.opencontainers.image.description="Server-blind ciphertext relay for Secure Chat v2 (educational E2EE protocol)" \
       org.opencontainers.image.licenses="MIT" \
       org.opencontainers.image.version="${VERSION}"
-# The base image's pip is not used at runtime; removing it also removes its scanner findings.
-RUN python -m pip uninstall --yes --root-user-action=ignore pip \
+# Alpine's security fixes first. The base image's pip is not used at runtime; removing it
+# also removes its scanner findings.
+RUN apk upgrade --no-cache \
+ && python -m pip uninstall --yes --root-user-action=ignore pip \
  && addgroup -S -g 10001 relay \
  && adduser -S -D -H -u 10001 -G relay -s /sbin/nologin relay
 COPY --from=build /opt/venv /opt/venv

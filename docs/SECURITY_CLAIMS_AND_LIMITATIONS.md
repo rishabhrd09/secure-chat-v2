@@ -102,7 +102,7 @@ Checked by `scripts/smoke_test.py` and `deploy/rehearse.sh` (locally now; in CI 
 - No metadata anonymity: the relay sees device IDs, routing, timing, sizes, delivery status and rejection categories.
 - No distributed abuse prevention (the rate limiter is per process) or high-availability deployment: the relay is one host in one region, with daily backups.
 - No central log retention or alerting yet (Phase 3).
-- The deployment trusts AWS, the DuckDNS login (whoever controls it can get certificates for the name), Let's Encrypt, and the base images' maintainers.
+- The deployment trusts AWS, the DuckDNS login (whoever controls it can get certificates for the name), Let's Encrypt, the base images' maintainers, and Alpine's package repository (the image build applies its security fixes).
 
 ## Why AES-GCM is appropriate here
 

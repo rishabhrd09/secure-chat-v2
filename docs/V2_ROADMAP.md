@@ -49,7 +49,7 @@
 | No secrets in logs | Relay logs no headers or bodies; Caddy drops `X-Invite-Token` | Rehearsal leak gate (it found the Caddy leak) | [013](adr/013-invite-only-registration.md) |
 | Backups that restore | Nightly verified `pg_dump` to S3, plus one before every deploy | Rehearsal restore drill (every table's rows compared) | [014](adr/014-migrations-and-least-privilege-database-roles.md) |
 | Least-privilege cloud | VPC with 80/443 only, no SSH, scoped instance role, one KMS key, flow logs | `terraform validate`; Trivy IaC scan (two recorded acceptances) | [012](adr/012-single-host-aws-deployment.md) |
-| Supply chain | Hash-locked wheels, digest-pinned base images, SHA-pinned actions, scan-then-sign | CI and the release workflow (configured; first run when published); a release runs every CI check first; actionlint and zizmor in CI | — |
+| Supply chain | Hash-locked wheels, digest-pinned base images with Alpine's security fixes applied at build, SHA-pinned actions, scan-then-sign | CI and the release workflow (configured; first run when published); a release runs every CI check first; actionlint and zizmor in CI | — |
 
 ## Skills each phase shows
 

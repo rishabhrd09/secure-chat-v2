@@ -36,6 +36,7 @@
   - The secret scan failed only when it read no commits at all. It now fails unless it read every commit that `git log` lists with gitleaks' own filter; one local run had reported 6 of 43.
   - `project.license` was a TOML table, which setuptools stops accepting on 2027-02-18 (CI's editable install takes the newest setuptools). It is the SPDX string `MIT` now, and the build needs setuptools 77 or newer.
   - **`opentelemetry-api` 1.45.1, which FastAPI pulls in, had a published advisory** (CVE-2026-126360), found when every check was re-run six weeks later. The lock file now pins 1.45.3, the newest patch outside the seven-day cooldown.
+  - **The image scan failed on the base image's OS packages** when it was re-run then: 37 fixable high findings (BusyBox, OpenSSL, Kerberos, musl, SQLite, zlib), and the newest official Python image still carried 34 of them. The image now applies Alpine's security fixes when it is built, on the current base (Python 3.12.16), and Caddy is pinned to 2.11.9.
 
 ### Added
 - **Production mode** (`SECURE_CHAT_ENV=production`) refuses to start with SQLite, non-HTTPS or loopback origins, no invite token, or `*` as a trusted proxy.
