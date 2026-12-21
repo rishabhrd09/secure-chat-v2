@@ -39,6 +39,7 @@
   - **The image scan failed on the base image's OS packages** when it was re-run then: 37 fixable high findings (BusyBox, OpenSSL, Kerberos, musl, SQLite, zlib), and the newest official Python image still carried 34 of them. The image now applies Alpine's security fixes when it is built, on the current base (Python 3.12.16), and Caddy is pinned to 2.11.9.
 - Found by the first CI runs on GitHub:
   - **Dependabot bumped CodeQL's `init` and `analyze` steps in separate pull requests**, and CodeQL refuses to run with mismatched versions. Updates to actions now arrive as one grouped pull request.
+  - **A rehearsal that failed while starting the stack exited without saying why**, because the error output was discarded. It now prints Compose's own error.
 
 ### Added
 - **Production mode** (`SECURE_CHAT_ENV=production`) refuses to start with SQLite, non-HTTPS or loopback origins, no invite token, or `*` as a trusted proxy.

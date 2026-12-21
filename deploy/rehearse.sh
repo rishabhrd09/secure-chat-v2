@@ -26,6 +26,16 @@ compose() {
   docker compose --project-directory "$STACK_DIR" --env-file "$ENV_FILE" "$@"
 }
 
+# `up` is quiet when it works, but on failure it shows Compose's own error (an image
+# that cannot be pulled, a container that never becomes healthy) instead of exiting
+# silently.
+compose_up() {
+  if ! compose up --detach --wait "$@" >"$work/compose-up.log" 2>&1; then
+    cat "$work/compose-up.log" >&2
+    return 1
+  fi
+}
+
 # As in bin/secure-chat-deploy: the relay reads its secrets at start, so their hash
 # is a container label, and a rotated secret makes `up` recreate the relay.
 secrets_sha256() {
@@ -92,7 +102,7 @@ EOF
   export SECRETS_SHA256
 
   echo "==> starting the production stack (Caddy with its local CA)"
-  compose up --detach --wait --quiet-pull 2>/dev/null
+  compose_up --quiet-pull
   compose ps --format 'table {{.Service}}\t{{.Status}}'
   compose cp caddy:/data/caddy/pki/authorities/local/root.crt "$work/caddy-root.crt" 2>/dev/null
   chmod 0644 "$work/caddy-root.crt"
@@ -146,7 +156,7 @@ EOF
   # leak gate below also covers Caddy's error log.
   compose stop relay >/dev/null 2>&1
   echo "the proxy answered $(registration_status "$(cat "$work/secrets/invite_token")") while the relay was down"
-  compose up --detach --wait relay >/dev/null 2>&1
+  compose_up relay
 
   echo "==> invite token rotation (the runbook: a new secret, then a redeploy)"
   local old_invite status
@@ -155,7 +165,7 @@ EOF
   chmod 0644 "$work/secrets/.invite_token.new"
   mv -f "$work/secrets/.invite_token.new" "$work/secrets/invite_token"
   SECRETS_SHA256=$(secrets_sha256)
-  compose up --detach --wait relay >/dev/null 2>&1
+  compose_up relay
   status=$(registration_status "$old_invite")
   if [ "$status" != 403 ]; then
     echo "FAIL: after the rotation the old invite token got $status, not 403" >&2
