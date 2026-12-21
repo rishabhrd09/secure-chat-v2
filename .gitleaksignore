@@ -1,6 +1,6 @@
 # Reviewed false positives (gitleaks generic-api-key), not secrets:
 # - two type annotations of X25519 and Ed25519 key fields in crypto/identity.py;
 # - an earlier version of this file, whose comment quoted one of them.
-b7007645e4e54f787ed83389cc37d0b97a36b007:src/secure_chat_foundation/crypto/identity.py:generic-api-key:89
-b7007645e4e54f787ed83389cc37d0b97a36b007:src/secure_chat_foundation/crypto/identity.py:generic-api-key:90
-d50819afc94e02efa498500ee618b33d49377a80:.gitleaksignore:generic-api-key:2
+a86f4345277d5af9e120cfa302050995bff91e6a:src/secure_chat_foundation/crypto/identity.py:generic-api-key:89
+a86f4345277d5af9e120cfa302050995bff91e6a:src/secure_chat_foundation/crypto/identity.py:generic-api-key:90
+695f3b5b46760996a230d396c6fe2fd48c31c953:.gitleaksignore:generic-api-key:2
