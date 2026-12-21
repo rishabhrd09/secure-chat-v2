@@ -36,6 +36,7 @@ audit: ## Run source and dependency checks
 	bandit -q -r src
 	pip-audit
 	pip-audit -r requirements/runtime.txt --disable-pip --require-hashes
+	pip-audit -r requirements/build.txt --disable-pip --require-hashes
 
 lock: ## Re-pin the container's dependencies with hashes (needs uv)
 	uv pip compile pyproject.toml --extra postgres --universal --python-version 3.12 --generate-hashes --no-header --quiet -o requirements/runtime.txt
