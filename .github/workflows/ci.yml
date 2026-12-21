@@ -42,9 +42,11 @@ jobs:
       - run: pip-audit -r requirements/build.txt --disable-pip --require-hashes
       - uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7 # v10.2.0
       - name: Lock files match pyproject.toml
+        # Every package line and hash must match exactly. "# via" comments may
+        # differ: Dependabot edits the lock files in place and cannot update them.
         run: |
           make lock
-          git diff --exit-code requirements/
+          git diff --exit-code --ignore-matching-lines='^ *#' requirements/
 
   postgres:
     name: Tests on PostgreSQL 17

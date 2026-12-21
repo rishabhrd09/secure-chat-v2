@@ -41,6 +41,7 @@
   - **Dependabot bumped CodeQL's `init` and `analyze` steps in separate pull requests**, and CodeQL refuses to run with mismatched versions. Updates to actions now arrive as one grouped pull request.
   - **A rehearsal that failed while starting the stack exited without saying why**, because the error output was discarded. It now prints Compose's own error.
   - **GitHub's Dependabot alerts flagged `setuptools` 84.0.0 in the build lock file** (GHSA-xmj3-9gf7-h52w, low: a Windows path escape). The image builds on Linux and does not ship setuptools, but CI audited only the runtime lock file, so it would not have noticed. The build lock now pins 84.2.1, and CI and `make audit` check both files.
+  - **Dependabot's Python pull request failed the lock-file check over one comment line.** Dependabot edits the lock files in place and cannot update the `# via` comments, so the check now ignores comment lines; every package line and hash must still match exactly.
 
 ### Added
 - **Production mode** (`SECURE_CHAT_ENV=production`) refuses to start with SQLite, non-HTTPS or loopback origins, no invite token, or `*` as a trusted proxy.
