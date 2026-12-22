@@ -42,7 +42,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
-        initialise_database(engine, auto_migrate=chosen.migrate_on_startup)
+        initialise_database(engine, auto_migrate=not chosen.is_production)
         purger = (
             asyncio.create_task(_purge_periodically(session_factory, chosen))
             if chosen.purge_interval_seconds
@@ -66,9 +66,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "envelopes, BOLA-safe inbox access, idempotency, and WebSocket notifications."
         ),
         lifespan=lifespan,
-        docs_url="/docs" if chosen.docs_enabled else None,
-        redoc_url="/redoc" if chosen.docs_enabled else None,
-        openapi_url="/openapi.json" if chosen.docs_enabled else None,
+        # Without this document FastAPI serves neither /docs nor /redoc.
+        openapi_url=None if chosen.is_production else "/openapi.json",
     )
     # Read through the typed accessors in dependencies.py.
     app.state.settings = chosen

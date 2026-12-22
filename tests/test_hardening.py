@@ -194,12 +194,6 @@ def test_access_and_audit_logs_are_json_and_hold_no_secrets(make_settings, caplo
     assert audit[0]["device_id"] == "alice-device"
 
 
-def test_docs_can_be_switched_off(make_settings):
-    with TestClient(create_app(make_settings(enable_docs=False))) as client:
-        assert client.get("/docs").status_code == 404
-        assert client.get("/openapi.json").status_code == 404
-
-
 def test_oversized_bodies_are_refused_with_or_without_content_length(make_settings):
     with TestClient(create_app(make_settings(max_request_bytes=1024))) as client:
         declared = client.post(

@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import fields
 
 import pytest
+from fastapi.testclient import TestClient
 from sqlalchemy.engine import make_url
 
 from secure_chat_foundation.config import ENV_VARIABLES, InsecureConfiguration, Settings
@@ -29,8 +30,7 @@ def test_a_hardened_production_configuration_is_accepted():
     settings = production()
     settings.require_safe_for_environment()
     assert settings.production_problems() == []
-    assert settings.docs_enabled is False
-    assert settings.migrate_on_startup is False
+    assert settings.is_production
 
 
 @pytest.mark.parametrize(
@@ -48,6 +48,7 @@ def test_a_hardened_production_configuration_is_accepted():
         ({"forwarded_allow_ips": "0.0.0.0/0"}, "trusts every address"),
         ({"forwarded_allow_ips": "::/0"}, "trusts every address"),
         ({"forwarded_allow_ips": "caddy"}, "not an address"),
+        ({"purge_interval_seconds": 0}, "keeps undelivered messages forever"),
     ],
 )
 def test_unsafe_production_settings_are_refused(overrides, problem):
@@ -62,12 +63,48 @@ def test_the_relay_will_not_start_with_unsafe_production_settings(tmp_path):
         create_app(production(database_url=f"sqlite:///{tmp_path / 'relay.db'}"))
 
 
+def test_a_refused_start_is_logged_and_ends_with_an_error(monkeypatch, caplog):
+    from secure_chat_foundation.api import app
+
+    monkeypatch.setenv("SECURE_CHAT_ENV", "production")
+    monkeypatch.setattr(app.logging.config, "dictConfig", lambda _config: None)
+    monkeypatch.setattr(app.uvicorn, "run", lambda *_args, **_kwargs: pytest.fail("it started"))
+    with pytest.raises(SystemExit) as stopped:
+        app.main()
+    assert stopped.value.code == 2
+    assert "refusing to start in production" in caplog.text
+    assert "SQLite" in caplog.text
+
+
+def test_a_production_relay_only_checks_the_schema(monkeypatch):
+    from secure_chat_foundation.api import app
+
+    seen: list[bool] = []
+    monkeypatch.setattr(
+        app, "initialise_database", lambda _engine, *, auto_migrate: seen.append(auto_migrate)
+    )
+    monkeypatch.setattr(app, "_purge_once", lambda *_args: app.PurgeResult(0, 0, 0))
+    with TestClient(app.create_app(production())):
+        pass
+    assert seen == [False]
+
+
+def test_only_development_serves_api_docs():
+    from secure_chat_foundation.api.app import create_app
+
+    for settings, status in ((Settings(), 200), (production(), 404)):
+        client = TestClient(create_app(settings))  # not started, so it needs no database
+        paths = ("/docs", "/redoc", "/openapi.json")
+        assert {client.get(path).status_code for path in paths} == {status}
+
+
 def test_development_defaults_stay_convenient():
     settings = Settings()
     settings.require_safe_for_environment()
-    assert settings.docs_enabled is True
-    assert settings.migrate_on_startup is True
+    assert not settings.is_production
     assert settings.invite_token is None
+    # Both spellings of the address that secure-chat-api listens on by default.
+    assert settings.allowed_origins == ("http://localhost:8000", "http://127.0.0.1:8000")
 
 
 def test_secrets_can_come_from_files_and_never_appear_in_repr(tmp_path):
@@ -87,7 +124,6 @@ def test_secrets_can_come_from_files_and_never_appear_in_repr(tmp_path):
     )
     assert settings.invite_token == GOOD_TOKEN
     assert make_url(settings.database_url).password == PASSWORD
-    assert PASSWORD not in settings.safe_database_url
     # repr() ends up in tracebacks and debug logs.
     assert GOOD_TOKEN not in repr(settings)
     assert PASSWORD not in repr(settings)
@@ -117,7 +153,6 @@ def test_an_empty_secret_file_is_refused(tmp_path):
     ("environ", "message"),
     [
         ({"SECURE_CHAT_ENV": "prod"}, "unknown environment"),
-        ({"SECURE_CHAT_ENABLE_DOCS": "maybe"}, "boolean"),
         ({"SECURE_CHAT_LOG_FORMAT": "xml"}, "log format"),
         ({"SECURE_CHAT_PORT": "70000"}, "out of range"),
         ({"SECURE_CHAT_RATE_LIMIT_REQUESTS": "0"}, "positive"),
@@ -138,8 +173,7 @@ def test_from_env_reads_the_deployment_settings():
             "SECURE_CHAT_FORWARDED_ALLOW_IPS": "172.30.0.0/24",
             "SECURE_CHAT_LOG_FORMAT": "JSON",
             "SECURE_CHAT_PURGE_INTERVAL_SECONDS": "0",
-            "SECURE_CHAT_AUTO_MIGRATE": "false",
-            "SECURE_CHAT_ENABLE_DOCS": "yes",
+            "SECURE_CHAT_MAX_UNDELIVERED_PER_SENDER": "1000",
             "SECURE_CHAT_ALLOWED_ORIGINS": "https://a.example, https://b.example",
         }
     )
@@ -147,8 +181,7 @@ def test_from_env_reads_the_deployment_settings():
     assert settings.forwarded_allow_ips == "172.30.0.0/24"
     assert settings.log_format == "json"
     assert settings.purge_interval_seconds == 0
-    assert settings.migrate_on_startup is False
-    assert settings.docs_enabled is True
+    assert settings.max_undelivered_per_sender == 1000
     assert settings.allowed_origins == ("https://a.example", "https://b.example")
 
 

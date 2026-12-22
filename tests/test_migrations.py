@@ -98,6 +98,13 @@ def test_the_admin_migrate_command(database_url, monkeypatch, capsys):
     assert "is current" in capsys.readouterr().out
 
 
+def test_operator_commands_do_not_change_the_schema_in_production(database_url, monkeypatch):
+    monkeypatch.setenv("SECURE_CHAT_DATABASE_URL", database_url)
+    monkeypatch.setenv("SECURE_CHAT_ENV", "production")
+    with pytest.raises(SystemExit, match="run `secure-chat-admin migrate`"):
+        admin.main(["purge"])
+
+
 PAST_32_BITS = 2**31 + 5
 
 
