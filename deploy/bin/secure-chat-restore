@@ -90,7 +90,7 @@ main() {
   set +a
   : "${BACKUP_URI:?BACKUP_URI is not set}"
   local name=${1:-}
-  tmp=$(mktemp "${TMPDIR:-/tmp}/secure-chat-restore.XXXXXX")
+  tmp=$(mktemp "${TMPDIR:-/var/tmp}/secure-chat-restore.XXXXXX")
 
   case "$BACKUP_URI" in
     s3://*)

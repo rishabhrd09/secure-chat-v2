@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Bring this host to the release that Terraform wrote to S3: sync the stack
 # files, make sure the secrets exist, pull the images (pinned by digest), back up
-# the database if one is running, migrate, start the relay, wait for DNS, then
+# the database if there is one, migrate, start the relay, wait for DNS, then
 # start Caddy.
 #
 #   secure-chat-deploy                 full deploy (after `terraform apply`)
@@ -12,10 +12,12 @@
 # Runs as root: from secure-chat.service at boot, or through SSM Run Command.
 set -euo pipefail
 
-APP_DIR=/opt/secure-chat
+# Empty on the host. The tests set it, to run this script inside a scratch folder.
+ROOT=${SECURE_CHAT_ROOT:-}
+APP_DIR=$ROOT/opt/secure-chat
 STACK_DIR=$APP_DIR/stack
 # Written once by user-data: CONFIG_URI (s3://bucket/config) and AWS_REGION.
-BOOTSTRAP_ENV=/etc/secure-chat/bootstrap.env
+BOOTSTRAP_ENV=$ROOT/etc/secure-chat/bootstrap.env
 # Present once a full deploy has succeeded on this host.
 DEPLOYED_MARKER=$APP_DIR/deployed
 
@@ -36,10 +38,10 @@ sync_stack() {
   chmod 0755 "$STACK_DIR"/bin/* "$STACK_DIR"/postgres/initdb/*.sh
   local file
   for file in "$STACK_DIR"/bin/*; do
-    install_file "$file" "/usr/local/bin/$(basename "$file")" 0755
+    install_file "$file" "$ROOT/usr/local/bin/$(basename "$file")" 0755
   done
   for file in "$STACK_DIR"/systemd/*; do
-    install_file "$file" "/etc/systemd/system/$(basename "$file")" 0644
+    install_file "$file" "$ROOT/etc/systemd/system/$(basename "$file")" 0644
   done
   systemctl daemon-reload
   systemctl enable secure-chat.service >/dev/null
@@ -79,6 +81,19 @@ load_release() {
   export SECRETS_SHA256
 }
 
+# A release may migrate the schema, and an older relay refuses a newer schema, so
+# rolling back means restoring this backup (secure-chat-restore <name>). Only a host
+# without a database volume has nothing to back up. Everywhere else a failure here, or
+# in Docker, stops the deploy before it changes anything.
+back_up_database() {
+  local volume
+  volume=$(docker volume ls --quiet --filter 'name=^secure-chat_pgdata$')
+  if [ -n "$volume" ]; then
+    compose up --detach --wait --no-recreate postgres
+    secure-chat-backup
+  fi
+}
+
 registry_login() {
   if [[ "$RELAY_IMAGE" == *.dkr.ecr.*.amazonaws.com/* ]]; then
     aws ecr get-login-password --region "$AWS_REGION" |
@@ -107,11 +122,7 @@ main() {
   load_release
   registry_login
   compose pull --quiet
-  # A release may migrate the schema, and an older relay refuses a newer schema, so
-  # rolling back means restoring this backup (secure-chat-restore <name>).
-  if [ -n "$(compose ps --status running --quiet postgres 2>/dev/null)" ]; then
-    secure-chat-backup
-  fi
+  back_up_database
   compose up --detach --wait relay
   wait_for_dns
   compose up --detach --wait caddy
