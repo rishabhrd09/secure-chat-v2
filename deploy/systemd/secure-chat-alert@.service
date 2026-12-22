@@ -1,0 +1,14 @@
+[Unit]
+Description=Email the operator that %i failed
+# Started by OnFailure= in the other units. The topic and its subscriber are in
+# deploy/terraform/alerts.tf.
+
+[Service]
+Type=oneshot
+EnvironmentFile=/opt/secure-chat/stack/release.env
+ExecStart=aws sns publish --region ${AWS_REGION} --topic-arn ${ALERT_TOPIC_ARN} \
+  --subject "Secure Chat: %i failed" \
+  --message "On the server of ${SECURE_CHAT_DOMAIN}. To see why: sudo journalctl -u %i --since today"
+# The network may be what failed: keep trying.
+Restart=on-failure
+RestartSec=5min

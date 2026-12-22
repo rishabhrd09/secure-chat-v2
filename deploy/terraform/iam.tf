@@ -102,6 +102,12 @@ data "aws_iam_policy_document" "relay" {
     ]
   }
 
+  statement {
+    sid       = "SendAlerts"
+    actions   = ["sns:Publish"]
+    resources = [aws_sns_topic.alerts.arn]
+  }
+
   dynamic "statement" {
     for_each = var.create_ecr_repository ? [1] : []
 

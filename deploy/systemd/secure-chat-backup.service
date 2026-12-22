@@ -2,6 +2,7 @@
 Description=Back up the Secure Chat relay database to S3
 Requires=docker.service
 After=docker.service secure-chat.service
+OnFailure=secure-chat-alert@%n.service
 
 [Service]
 Type=oneshot
