@@ -7,10 +7,14 @@ import threading
 import time
 from collections.abc import Iterator
 from dataclasses import dataclass, replace
+from types import SimpleNamespace
 
 import pytest
 import uvicorn
 from fastapi import FastAPI
+from starlette.responses import RedirectResponse
+from starlette.routing import WebSocketRoute
+from starlette.websockets import WebSocket
 
 from secure_chat_foundation.api.app import create_app, uvicorn_options
 from secure_chat_foundation.client import cli, listen
@@ -93,12 +97,13 @@ def _allow_pauses(monkeypatch, count: int) -> list[int]:
     broken ``listen`` would try forever instead of failing its test."""
     pauses: list[int] = []
 
-    def pause(seconds: int) -> None:
+    async def pause(seconds: int) -> None:
         pauses.append(seconds)
         if len(pauses) > count:
             pytest.fail(f"listen had to try again {len(pauses)} times")
 
-    monkeypatch.setattr(listen.time, "sleep", pause)
+    # For this module only: the relay runs in the same process and sleeps, too.
+    monkeypatch.setattr(listen, "asyncio", SimpleNamespace(**{**vars(asyncio), "sleep": pause}))
     return pauses
 
 
@@ -186,10 +191,10 @@ def test_messages_arrive_even_where_the_live_connection_is_blocked(
         state.settings = replace(state.settings, allowed_origins=("https://chat.example.org",))
     else:
 
-        def refused(*_args, **_kwargs):
+        async def refused(*_args, **_kwargs):
             raise ConnectionRefusedError(61, "Connection refused")
 
-        monkeypatch.setattr(listen, "connect", refused)
+        monkeypatch.setattr(listen, "_Connect", refused)
     _allow_pauses(monkeypatch, 2)
     syncs: list[list[str]] = []
 
@@ -204,6 +209,74 @@ def test_messages_arrive_even_where_the_live_connection_is_blocked(
         listen.listen(bob.client(), sync)
     assert syncs == [["first"], ["second"]]
     assert shown in capsys.readouterr().err
+
+
+def test_a_relay_that_accepts_the_socket_but_never_answers_is_left(
+    live_relay, two_people, monkeypatch, capsys
+):
+    async def silent(websocket: WebSocket) -> None:
+        await websocket.accept()
+        await websocket.receive()  # the auth frame
+        await websocket.receive()  # the client hangs up
+
+    live_relay.app.router.routes.insert(0, WebSocketRoute("/v1/ws", silent))
+    monkeypatch.setattr(listen, "REQUEST_TIMEOUT_SECONDS", 0.1)
+    _allow_pauses(monkeypatch, 1)
+    _alice, bob = two_people
+
+    def sync() -> None:
+        raise _Done  # the second attempt starts with this
+
+    with pytest.raises(_Done):
+        listen.listen(bob.client(), sync)
+    assert "the relay did not answer; next try in 1 s" in capsys.readouterr().err
+
+
+def test_a_relay_cannot_send_its_users_elsewhere(live_relay, two_people, monkeypatch, capsys):
+    visits: list[str] = []
+
+    async def redirect(websocket: WebSocket) -> None:
+        await websocket.send_denial_response(RedirectResponse("/elsewhere", status_code=302))
+
+    async def elsewhere(websocket: WebSocket) -> None:
+        visits.append(websocket.url.path)
+        await websocket.accept()
+
+    live_relay.app.router.routes[:0] = [
+        WebSocketRoute("/v1/ws", redirect),
+        WebSocketRoute("/elsewhere", elsewhere),
+    ]
+    _allow_pauses(monkeypatch, 1)
+    _alice, bob = two_people
+
+    def sync() -> None:
+        raise _Done
+
+    with pytest.raises(_Done):
+        listen.listen(bob.client(), sync)
+    assert visits == []
+    assert "HTTP 302" in capsys.readouterr().err
+
+
+def test_one_thread_does_all_the_work_on_the_socket(two_people):
+    """Two threads on one TLS connection break OpenSSL's rules. The library's threaded client
+    does that: it lost about 3 requests in 1,000, and now and then Python crashed."""
+
+    def threads() -> set[threading.Thread]:
+        # Without those in which the relay does its database work.
+        return {thread for thread in threading.enumerate() if "AnyIO" not in thread.name}
+
+    _alice, bob = two_people
+    before = threads()
+    during: set[threading.Thread] = set()
+
+    def sync() -> None:
+        during.update(threads())
+        raise _Done
+
+    with pytest.raises(_Done):
+        listen.listen(bob.client(), sync)
+    assert during == before
 
 
 def test_a_revoked_device_stops_listening(live_relay, two_people, monkeypatch):
@@ -232,7 +305,11 @@ def test_a_revoked_device_stops_listening(live_relay, two_people, monkeypatch):
 )
 def test_the_socket_uses_the_registered_address(monkeypatch, server_url, address, origin, secure):
     seen = {}
-    monkeypatch.setattr(listen, "connect", lambda uri, **options: seen.update(options, uri=uri))
-    listen._connect(server_url)
+
+    async def connect(uri, **options):
+        seen.update(options, uri=uri)
+
+    monkeypatch.setattr(listen, "_Connect", connect)
+    asyncio.run(listen._open_socket(server_url))
     assert (seen["uri"], seen["origin"]) == (address, origin)
     assert (seen["ssl"] is not None) is secure  # certificates are always checked over TLS

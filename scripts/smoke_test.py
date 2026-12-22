@@ -18,6 +18,7 @@ the limit. Exit status 0 means every check passed. It never prints secrets.
 from __future__ import annotations
 
 import argparse
+import asyncio
 import base64
 import contextlib
 import io
@@ -37,8 +38,8 @@ from typing import Any
 from urllib.parse import urlsplit
 
 import httpx
+from websockets.asyncio.client import ClientConnection, connect
 from websockets.exceptions import ConnectionClosed, InvalidStatus
-from websockets.sync.client import ClientConnection, connect
 from websockets.typing import Origin
 
 from secure_chat_foundation.client import cli
@@ -52,9 +53,6 @@ from secure_chat_foundation.wire import INVITE_TOKEN_HEADER
 SMOKE_KDF = KdfParams(time_cost=1, memory_cost_kib=8 * 1024, parallelism=1)
 # The relay allows 128 KiB of ciphertext; this is just over, but under the edge's body limit.
 OVERSIZED_CIPHERTEXT = 129 * 1024
-# Generous on purpose: the checks are about how the relay answers, not how fast a socket
-# opens, and the rehearsal once saw one connection stall for 10 s before reaching Caddy.
-OPEN_TIMEOUT_SECONDS = 30
 
 
 class Checks:
@@ -125,6 +123,37 @@ def register_raw(http: httpx.Client, base: str, **kwargs: Any) -> httpx.Response
     return response
 
 
+@dataclass
+class Socket:
+    """One step at a time on a WebSocket, with the library's asyncio client underneath.
+
+    Its threaded client has such calls already, but it uses one TLS connection from two
+    threads. OpenSSL forbids that: about 3 requests in 1,000 were never sent.
+    """
+
+    runner: asyncio.Runner
+    connection: ClientConnection
+
+    def send(self, text: str) -> None:
+        self.runner.run(self.connection.send(text))
+
+    def recv(self, timeout: float) -> str | bytes:
+        return self.runner.run(asyncio.wait_for(self.connection.recv(), timeout))
+
+
+@contextlib.contextmanager
+def open_websocket(url: str, origin: Origin) -> Iterator[Socket]:
+    async def opened() -> ClientConnection:
+        return await connect(url, origin=origin, ssl=tls_context())
+
+    with asyncio.Runner() as runner:
+        connection = runner.run(opened())
+        try:
+            yield Socket(runner, connection)
+        finally:
+            runner.run(connection.close())
+
+
 def refused_before_upgrade(url: str, *, origin: Origin) -> tuple[bool, str]:
     """Pass only on an HTTP 403 to the upgrade itself.
 
@@ -132,13 +161,13 @@ def refused_before_upgrade(url: str, *, origin: Origin) -> tuple[bool, str]:
     that does not authenticate within its timeout.
     """
     try:
-        with connect(url, origin=origin, ssl=tls_context(), open_timeout=OPEN_TIMEOUT_SECONDS):
+        with open_websocket(url, origin):
             return False, "upgrade accepted"
     except InvalidStatus as exc:
         return exc.response.status_code == 403, f"HTTP {exc.response.status_code}"
 
 
-def closed_by_policy(websocket: ClientConnection, *, wait: float = 10) -> tuple[bool, str]:
+def closed_by_policy(websocket: Socket, *, wait: float = 10) -> tuple[bool, str]:
     """True when the relay closes the socket with 1008 (policy violation)."""
     try:
         frame = websocket.recv(timeout=wait)
@@ -165,13 +194,11 @@ class Relay:
         response = self.http.post(f"{self.base}/v1/ws-ticket", headers=bearer(token))
         return str(response.json()["ticket"])
 
-    def connect(self) -> ClientConnection:
-        return connect(
-            self.ws_url, origin=self.origin, ssl=tls_context(), open_timeout=OPEN_TIMEOUT_SECONDS
-        )
+    def connect(self) -> contextlib.AbstractContextManager[Socket]:
+        return open_websocket(self.ws_url, self.origin)
 
     @contextlib.contextmanager
-    def open_socket(self, token: str | None) -> Iterator[ClientConnection]:
+    def open_socket(self, token: str | None) -> Iterator[Socket]:
         """A socket that has sent its auth frame; the caller reads the reply."""
         with self.connect() as websocket:
             websocket.send(json.dumps({"type": "auth", "ticket": self.ticket_for(token)}))

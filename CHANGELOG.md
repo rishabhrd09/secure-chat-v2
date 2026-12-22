@@ -52,6 +52,7 @@
   - **A lost connection ended in a traceback**, and a message that was kept for later was neither mentioned nor sent by `sync`.
   - **`init` failed on Windows with Python 3.11 and 3.12**, which lack `os.fchmod`. CI now runs the client on Windows.
   - **A message the terminal could not display was lost.** Messages are shown first, then saved, then acknowledged.
+  - **The rehearsal failed now and then** because about 3 WebSocket requests in 1,000 were never sent. The library's threaded client uses one TLS connection from two threads, which OpenSSL forbids. The smoke test and `listen` do everything in one thread. `listen` also follows no redirects, which the library does by default.
   - The client accepted another device's keys for the name it had asked for. `repr` of the state showed the bearer token and the chain keys. Missing messages went unnoticed. A passphrase with accents could fail on another keyboard. A lost registration reply was not explained.
 
 ### Added

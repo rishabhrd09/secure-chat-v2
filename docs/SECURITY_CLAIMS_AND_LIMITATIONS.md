@@ -25,6 +25,7 @@ Every claim below is backed by code and an automated test or check. Items marked
 - One peer can open at most 50 sessions with a device. Further ones are refused, so nobody can grow another person's state file without limit.
 - When a message arrives, `sync` reports earlier ones that did not. A relay that drops the newest messages is noticed only once a later one gets through.
 - Text from other people and from the relay cannot act on the terminal: control and invisible characters are shown as escapes. A message cannot pass for one from somebody else, because only the sender's name stands at the left margin.
+- The client talks only to the address it registered at. It follows no redirects, so a relay cannot send its users elsewhere.
 
 **Relay storage**
 - The relay stores ciphertext, never plaintext or client private keys.
