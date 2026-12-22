@@ -17,6 +17,7 @@ x-hardening: &hardening
   read_only: true
   cap_drop: [ALL]
   security_opt: ["no-new-privileges:true"]
+  pids_limit: 256
   restart: unless-stopped
   logging:
     driver: json-file
@@ -40,6 +41,8 @@ services:
       - ./postgres/initdb:/docker-entrypoint-initdb.d:ro
     tmpfs: [/var/run/postgresql, /tmp]
     shm_size: 128mb
+    # The three limits add up to 1.5 GB, so no container can starve a 2 GB host.
+    mem_limit: 768m
     networks: [db]
     healthcheck:
       # Over TCP: during first-time initialisation a temporary server answers on the
@@ -60,6 +63,7 @@ services:
       SECURE_CHAT_DATABASE_URL: postgresql+psycopg://secure_chat_owner@postgres:5432/secure_chat
       SECURE_CHAT_DATABASE_PASSWORD_FILE: /run/secrets/db_owner_password
     secrets: [db_owner_password]
+    mem_limit: 512m
     networks: [db]
     healthcheck: { disable: true }
     depends_on:
@@ -85,7 +89,6 @@ services:
     tmpfs: [/tmp]
     networks: [app, db]
     mem_limit: 512m
-    pids_limit: 256
     stop_grace_period: 15s
     depends_on:
       migrate: { condition: service_completed_successfully }
@@ -110,7 +113,6 @@ services:
     tmpfs: [/tmp]
     networks: [public, app]
     mem_limit: 256m
-    pids_limit: 256
     depends_on:
       relay: { condition: service_healthy }
 

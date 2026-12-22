@@ -1,21 +1,39 @@
-# Edge proxy for the relay: automatic HTTPS (Let's Encrypt), HSTS, a body-size
-# limit and WebSocket proxying. CADDY_SITE_ADDRESSES is the public hostname.
+# Edge proxy for the relay: automatic HTTPS (Let's Encrypt), HSTS, limits on size and
+# time, and WebSocket proxying. CADDY_SITE_ADDRESSES is the public hostname.
+
+# What no log may keep. Caddy redacts Authorization and Cookie headers by itself, but not
+# the invite token header, and a query string can hold a WebSocket ticket that a faulty
+# client put there. The rehearsal checks both.
+(private_log) {
+	format filter {
+		wrap json
+		request>headers>X-Invite-Token delete
+		request>uri regexp \?.* ""
+	}
+}
+
 {
 	# Nothing reconfigures Caddy at runtime; changes restart the container.
 	admin off
-	# Our clients speak HTTP/1.1 and HTTP/2; no HTTP/3 listener to defend.
 	servers {
+		# Our clients speak HTTP/1.1 and HTTP/2; no HTTP/3 listener to defend.
 		protocols h1 h2
+		# Without these, a client that sends or reads one byte at a time holds its
+		# connection for ever. The largest request needs 50 kbit/s to arrive in 30 s.
+		# A WebSocket is no longer a request, so it lives on.
+		timeouts {
+			read_header 10s
+			read_body {$CADDY_REQUEST_TIMEOUT:30s}
+			write {$CADDY_REQUEST_TIMEOUT:30s}
+			idle 60s
+		}
 	}
 	# Error logs (for example a 502 while the relay restarts) record the whole request
-	# and bypass the access-log filter below, so they need the same filter. Found by
-	# the rehearsal, which now fails an invited registration on purpose to check it.
+	# and bypass the access log below, so they need the same filter. The rehearsal fails
+	# an invited registration on purpose to check it.
 	log default {
 		output stderr
-		format filter {
-			wrap json
-			request>headers>X-Invite-Token delete
-		}
+		import private_log
 	}
 	# Empty in production; the local rehearsal sets "local_certs" (Caddy's own CA).
 	{$CADDY_EXTRA_GLOBAL_OPTIONS}
@@ -48,14 +66,8 @@
 		header_up X-Request-ID {http.request.uuid}
 	}
 
-	# JSON access log. Caddy redacts Authorization and Cookie headers by default, but not
-	# custom ones: the invite token header must be removed explicitly (found by the
-	# rehearsal's log check).
 	log {
 		output stdout
-		format filter {
-			wrap json
-			request>headers>X-Invite-Token delete
-		}
+		import private_log
 	}
 }

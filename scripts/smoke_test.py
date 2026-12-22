@@ -13,6 +13,9 @@ end-to-end encrypted message. Three throwaway devices are registered and all
 are revoked by the end, so it is safe to run against production; it uses 8 of
 the 10 registrations a client IP may make per minute, and waits if it hits
 the limit. Exit status 0 means every check passed. It never prints secrets.
+
+With --request-timeout 30 it also waits to see that Caddy cuts off a request
+that never ends, and leaves an idle WebSocket alone (about 40 s more).
 """
 
 from __future__ import annotations
@@ -623,6 +626,38 @@ def check_websocket_rules(checks: Checks, relay: Relay, devices: Devices) -> Non
         checks.check("a frame that is not JSON is closed", *closed_by_policy(websocket))
 
 
+def check_time_limits(checks: Checks, relay: Relay, devices: Devices, limit: float) -> None:
+    """A request that arrives byte by byte is cut off; a WebSocket may be silent for longer."""
+    host, port = urlsplit(relay.base).hostname or "", urlsplit(relay.base).port or 443
+    head = f"POST /v1/messages HTTP/1.1\r\nHost: {host}\r\nContent-Length: 1000\r\n\r\n"
+
+    def cut_off() -> tuple[bool, str]:
+        with socket.create_connection((host, port), timeout=10) as raw:
+            with tls_context().wrap_socket(raw, server_hostname=host) as tls:
+                tls.sendall(head.encode())
+                tls.settimeout(1)
+                started = time.monotonic()
+                while time.monotonic() - started < limit + 5:
+                    try:
+                        tls.sendall(b"x")
+                        tls.recv(1024)
+                    except TimeoutError:
+                        continue  # no answer yet: one more byte
+                    except OSError:
+                        pass  # the connection was closed under us
+                    waited = time.monotonic() - started
+                    return waited > limit - 1, f"after {waited:.0f} s"
+        return False, f"still open after {limit + 5:.0f} s"
+
+    print("Time limits")
+    with relay.open_socket(devices.bob.bearer_token) as websocket:
+        websocket.recv(timeout=10)
+        checks.check(f"a request that never ends is cut off after {limit:.0f} s", *cut_off())
+        websocket.send(json.dumps({"type": "ping"}))
+        answer = json.loads(websocket.recv(timeout=10))
+        checks.check("a WebSocket outlives that limit", answer == {"type": "pong"})
+
+
 def check_revocation(checks: Checks, relay: Relay, devices: Devices) -> None:
     print("Revocation and clean-up")
     bob_token = devices.bob.bearer_token
@@ -648,6 +683,9 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--url", required=True, help="the relay's public https:// URL")
     parser.add_argument("--invite-token-file", type=Path)
+    parser.add_argument(
+        "--request-timeout", type=float, help="Caddy's limit in seconds; also checks that it works"
+    )
     args = parser.parse_args(argv)
 
     base = args.url.rstrip("/")
@@ -682,6 +720,8 @@ def main(argv: list[str] | None = None) -> int:
         check_key_directory(checks, relay, devices)
         check_messaging(checks, relay, devices)
         check_websocket_rules(checks, relay, devices)
+        if args.request_timeout:
+            check_time_limits(checks, relay, devices, args.request_timeout)
         check_revocation(checks, relay, devices)
 
     elapsed = time.monotonic() - started

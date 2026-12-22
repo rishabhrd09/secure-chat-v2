@@ -241,10 +241,15 @@ EOF
     echo "LEAK: a bearer token appears in the logs" >&2
     leaked=1
   fi
+  # The smoke test put a WebSocket ticket into a URL, as a faulty client might.
+  if compose logs --no-color caddy 2>&1 | grep -qF 'ticket='; then
+    echo "LEAK: a WebSocket ticket from a URL appears in Caddy's log" >&2
+    leaked=1
+  fi
   if [ "$leaked" != 0 ]; then
     return 1
   fi
-  echo "no secret or bearer token found in $(printf '%s\n' "$logs" | wc -l | tr -d ' ') log lines"
+  echo "no secret, bearer token or ticket in $(printf '%s\n' "$logs" | wc -l | tr -d ' ') log lines"
 
   cat <<EOF
 
