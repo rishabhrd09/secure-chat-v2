@@ -75,7 +75,7 @@ Guardrails:
    ```bash
    brew install --cask session-manager-plugin
    ```
-   Docker (Colima) is already installed. Check that the AWS CLI works:
+   Docker has to be running, with Compose. Docker Desktop has both. With Colima: `brew install colima docker docker-compose docker-buildx`, do what Homebrew says about Docker plugins, then `colima start`. Check that the AWS CLI works:
    ```bash
    aws sts get-caller-identity
    ```
