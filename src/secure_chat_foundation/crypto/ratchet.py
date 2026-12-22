@@ -14,7 +14,9 @@ from typing import Any
 from .encoding import b64decode, b64encode
 from .kdf import derive_message_and_next_chain_key
 
-DEFAULT_MAX_SKIP = 50
+# The furthest a message may jump ahead, and the most keys kept for messages that have not
+# arrived. When a new gap needs room, the oldest of those keys are forgotten.
+MAX_SKIP = 50
 
 
 class RatchetError(Exception):
@@ -31,7 +33,7 @@ class SkipLimitExceeded(RatchetError):
 
 @dataclass
 class SendingChain:
-    chain_key: bytes
+    chain_key: bytes = field(repr=False)
     next_message_number: int = 0
 
     def next_key(self) -> tuple[int, bytes]:
@@ -57,10 +59,9 @@ class SendingChain:
 
 @dataclass
 class ReceivingChain:
-    chain_key: bytes
+    chain_key: bytes = field(repr=False)
     next_message_number: int = 0
-    skipped_message_keys: dict[int, bytes] = field(default_factory=dict)
-    max_skip: int = DEFAULT_MAX_SKIP
+    skipped_message_keys: dict[int, bytes] = field(default_factory=dict, repr=False)
 
     def preview_key(self, message_number: int) -> tuple[bytes, ReceivingChain]:
         """Return a key and candidate state without mutating the live state.
@@ -69,14 +70,10 @@ class ReceivingChain:
         succeeds. Otherwise, a forged packet could advance and desynchronize
         the receiver's ratchet state.
         """
-        if message_number < 0:
-            raise RatchetError("message number cannot be negative")
-
         candidate = ReceivingChain(
             chain_key=self.chain_key,
             next_message_number=self.next_message_number,
             skipped_message_keys=dict(self.skipped_message_keys),
-            max_skip=self.max_skip,
         )
 
         if message_number < candidate.next_message_number:
@@ -88,12 +85,14 @@ class ReceivingChain:
                 ) from exc
 
         gap = message_number - candidate.next_message_number
-        if gap > candidate.max_skip:
-            raise SkipLimitExceeded(f"message gap {gap} exceeds MAX_SKIP={candidate.max_skip}")
+        if gap > MAX_SKIP:
+            raise SkipLimitExceeded(f"message gap {gap} exceeds MAX_SKIP={MAX_SKIP}")
 
         while candidate.next_message_number < message_number:
             skipped_number, skipped_key = candidate._next_key()
             candidate.skipped_message_keys[skipped_number] = skipped_key
+        for oldest in sorted(candidate.skipped_message_keys)[:-MAX_SKIP]:
+            del candidate.skipped_message_keys[oldest]
 
         _, target_key = candidate._next_key()
         return target_key, candidate
@@ -109,13 +108,11 @@ class ReceivingChain:
         self.chain_key = candidate.chain_key
         self.next_message_number = candidate.next_message_number
         self.skipped_message_keys = dict(candidate.skipped_message_keys)
-        self.max_skip = candidate.max_skip
 
     def to_dict(self) -> dict[str, Any]:
         return {
             "chain_key_b64": b64encode(self.chain_key),
             "next_message_number": self.next_message_number,
-            "max_skip": self.max_skip,
             "skipped_message_keys": {
                 str(number): b64encode(key)
                 for number, key in sorted(self.skipped_message_keys.items())
@@ -127,7 +124,6 @@ class ReceivingChain:
         return cls(
             chain_key=b64decode(str(value["chain_key_b64"]), expected_length=32),
             next_message_number=int(value["next_message_number"]),
-            max_skip=int(value.get("max_skip", DEFAULT_MAX_SKIP)),
             skipped_message_keys={
                 int(number): b64decode(str(key), expected_length=32)
                 for number, key in dict(value.get("skipped_message_keys", {})).items()
