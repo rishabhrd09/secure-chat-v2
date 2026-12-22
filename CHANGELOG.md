@@ -93,6 +93,9 @@
 - The client refuses to send credentials over plain HTTP except to localhost, and asks for the invite token when the relay requires one.
 - Constraint names follow a naming convention, so migrations can refer to them on every database.
 - uvicorn is installed without the reload watcher and the `.env` and YAML loaders.
+- **The image starts in production mode**, so a container that is missing its settings refuses to start. Before, it became a development relay on every interface.
+- **CI installs its tools from a lock file with hashes** (`requirements/dev.txt`). Before, it took whatever PyPI offered on that day.
+- **A release scans both platforms.** Trivy only looked at amd64, while the server runs arm64. The scanner now runs in a job that can neither push nor sign, and the printed `cosign verify` command accepts only the workflow and the tag that made the image, not every workflow in the repository.
 
 ## 2.0.0a0, Phase 0 (unreleased)
 

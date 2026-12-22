@@ -19,7 +19,7 @@ An end-to-end-encrypted messaging relay and client in Python, built and secured 
 | No secret in any commit | gitleaks over the whole history in CI; it fails if it scans nothing |
 | No function too complex to review | Ruff's mccabe check (at most 10 paths per function) in CI |
 | Verified backups, and a restore drill | `deploy/rehearse.sh` |
-| Hash-locked, digest-pinned, scanned and signed images; SHA-pinned actions | `.github/workflows/` |
+| Hash-locked packages and tools; digest-pinned images, scanned on both platforms and signed; SHA-pinned actions | `.github/workflows/` |
 
 **Phase 0 is complete.** The five gaps v1 documented are fixed. Each fix has a test that failed on v1 and passes now, plus an architecture decision record (ADR). CI runs ruff, mypy, pytest, bandit and pip-audit; all pass, with no known vulnerable dependencies.
 
@@ -261,7 +261,7 @@ scripts/              portfolio demo; end-to-end checks against a live relay
 deploy/               Compose stack, Caddyfile, host scripts, systemd units,
 │                     local rehearsal (rehearse.sh)
 └── terraform/        AWS: VPC, EC2, IAM, KMS, S3, SSM, ECR
-requirements/         hash-pinned lock files for the container image
+requirements/         hash-pinned lock files: the image, its build, the tools CI runs
 docs/                 deployment guide, hands-on lab, threat model, claims,
                       roadmap, diagrams, ADRs 001–015
 .github/              CI, release (sign + SBOM), CodeQL, Dependabot

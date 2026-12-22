@@ -125,7 +125,7 @@ echo "relay_image = \"$REPO@$(docker buildx imagetools inspect "$REPO:$TAG" --fo
 docker logout "${REPO%%/*}"
 ```
 
-Once the repository is on GitHub, the release workflow (`.github/workflows/release.yml`) runs every CI check, then builds for amd64 and arm64, pushes to GHCR, scans and signs the image, and prints the `relay_image` line in the job summary. Make the GHCR package public, or the instance cannot pull it.
+Or let GitHub build it. When you push a tag such as `v2.0.0`, the release workflow (`.github/workflows/release.yml`) runs every CI check, builds for amd64 and arm64, pushes to GHCR, scans both platforms and signs the image. Its job summary shows the `relay_image` line and a `cosign verify` command. Run that command before you deploy, because the server does not check signatures itself. Make the GHCR package public, or the instance cannot pull it.
 
 ## Step 5: launch the relay (second apply)
 
