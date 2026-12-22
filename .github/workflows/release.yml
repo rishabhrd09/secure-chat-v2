@@ -2,9 +2,12 @@ name: Release image
 
 # Runs every CI job on the commit being released, then builds the relay image
 # for amd64 and arm64, pushes it to GitHub Container Registry, scans the pushed
-# digest, and only then signs it (Sigstore, keyless). A commit that fails CI is
-# never built, and an image that fails the scan is never signed. The job summary
-# prints the relay_image value to give Terraform.
+# digest on both platforms, and only then signs it (Sigstore, keyless). A commit
+# that fails CI is never built, and an image that fails a scan is never signed.
+# The job summary prints the relay_image value to give Terraform.
+#
+# Every job has only the permissions it needs. The scanner fetches new data on
+# every run, so it gets a job that can read the image but not push or sign one.
 on:
   push:
     tags: ["v*"]
@@ -28,16 +31,16 @@ jobs:
     permissions:
       contents: read
 
-  image:
-    name: Build, scan, sign
+  build:
+    name: Build and push
     needs: checks
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
       contents: read # check out the code
       packages: write # push to ghcr.io
-      id-token: write # keyless signing (Sigstore) and provenance
-      attestations: write # attach provenance and SBOM attestations
+    outputs:
+      image: ${{ steps.name.outputs.image }}@${{ steps.build.outputs.digest }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -71,21 +74,57 @@ jobs:
           # SLSA provenance and an SBOM, attached to the image as attestations.
           provenance: mode=max
           sbom: true
+
+  scan:
+    name: Scan (${{ matrix.platform }})
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      packages: read # pull from ghcr.io
+    strategy:
+      matrix:
+        # The server runs arm64, but Trivy looks at amd64 unless it is told otherwise.
+        platform: [linux/amd64, linux/arm64]
+    steps:
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
       - name: Scan the pushed image (fail on fixable high or critical)
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        env:
+          TRIVY_PLATFORM: ${{ matrix.platform }}
         with:
-          image-ref: ${{ steps.name.outputs.image }}@${{ steps.build.outputs.digest }}
+          image-ref: ${{ needs.build.outputs.image }}
           severity: CRITICAL,HIGH
           ignore-unfixed: true
           exit-code: "1"
+
+  sign:
+    name: Sign
+    needs: [build, scan]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      packages: write # store the signature next to the image
+      id-token: write # prove to Sigstore which workflow signs
+    env:
+      IMAGE: ${{ needs.build.outputs.image }}
+    steps:
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
       - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+      # The provenance and the SBOM are part of what this digest names, so the
+      # signature covers them too.
       - name: Sign the digest
-        env:
-          IMAGE: ${{ steps.name.outputs.image }}@${{ steps.build.outputs.digest }}
         run: cosign sign --yes "$IMAGE"
       - name: Summary
         env:
-          IMAGE: ${{ steps.name.outputs.image }}@${{ steps.build.outputs.digest }}
           WORKFLOW: ${{ github.workflow_ref }}
         run: |
           {
@@ -97,11 +136,11 @@ jobs:
             echo "relay_image = \"$IMAGE\""
             echo '```'
             echo
-            echo "Verify the signature before deploying:"
+            echo "Before deploying, check that exactly this workflow signed it:"
             echo
             echo '```bash'
             echo "cosign verify $IMAGE \\"
             echo "  --certificate-oidc-issuer https://token.actions.githubusercontent.com \\"
-            echo "  --certificate-identity-regexp '^https://github.com/${GITHUB_REPOSITORY}/'"
+            echo "  --certificate-identity https://github.com/$WORKFLOW"
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
