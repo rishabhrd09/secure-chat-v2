@@ -14,10 +14,10 @@ It was an internal review with the help of an AI assistant, not an independent a
 |---|---|---|---|---|---|
 | High | 1 | 1 | 0 | 0 | 0 |
 | Medium | 12 | 12 | 0 | 0 | 0 |
-| Low to medium | 15 | 13 | 1 | 1 | 0 |
-| Low | 20 | 14 | 1 | 4 | 1 |
+| Low to medium | 16 | 14 | 1 | 1 | 0 |
+| Low | 22 | 16 | 1 | 4 | 1 |
 | Notes | 3 | 1 | 0 | 2 | 0 |
-| **Total** | **51** | **41** | **2** | **7** | **1** |
+| **Total** | **54** | **44** | **2** | **7** | **1** |
 
 ## Scope and method
 
@@ -82,6 +82,7 @@ R is the relay, F the client and its cryptography, D the deployment, S the build
 | D6 | The server could read every secret in the account's parameter store (read, not tested). | An explicit deny leaves only its own. | A01, CWE-272 | `terraform test`; runbook |
 | D8 | Nobody was told when a backup failed or the server stopped. | Emails for both. | A09 | `test_deploy_scripts.py`, `terraform test` |
 | D11 | 2,000 half-sent requests from one client use up Caddy's memory. It restarts within about a second. | **Accepted**, see below. | API4, CWE-770 | Measured |
+| D12 | The rehearsal's leak check was blind to a secret that 64 KB of logs or more followed, so to about the first half of them. None had slipped through. | It searches a file, and first proves that it finds a line that must be there. | A10, CWE-253 | Rehearsal |
 | F9 | The client did not notice when the relay answered with another device's keys. | It refuses them. | API10, CWE-345 | `test_client_flow.py` |
 | F19 | A message that the terminal could not display was lost. | It is shown with escapes, and counts as read only after it was shown. | A10, CWE-176 | `test_terminal.py` |
 | R3b | Each new address gave a device a fresh rate limit. | Signed-in devices are counted by name. | API4, CWE-799 | `test_limits.py` |
@@ -97,6 +98,8 @@ R is the relay, F the client and its cryptography, D the deployment, S the build
 | | Finding | What changed | Category | Checked by |
 |---|---|---|---|---|
 | D9 | No memory limit for PostgreSQL; unfinished uploads were kept; the S3 endpoint has no policy. | Limits and a clean-up rule. The endpoint policy is **accepted**, with the reason in `network.tf`. | API4, CWE-770 | `docker inspect`; read |
+| D13 | The smoke test took any error for "TLS 1.2 is refused", even a lost connection. | Only the server's own alert counts. | CWE-253 | Smoke test |
+| D14 | The smoke test's WebSocket library used one TLS connection from two threads. About 3 in 1,000 connections lost their request, and Python itself could crash. | One thread does all the work: none of 10,800 was lost. | CWE-362 | Measured; `test_listen.py` |
 | F10 | Debug output of the client's state showed its secrets. | They are left out. | CWE-532 | `test_state_encryption.py` |
 | F11 | Message text appeared in the process list and the shell history. | `send` asks for the text when none is given. | CWE-214 | `test_client_commands.py` |
 | F12 | A lost answer to a registration uses up the device name. | The error explains it. Handing out a second token would be worse. | CWE-755 | `test_client_flow.py` |
@@ -121,7 +124,14 @@ R is the relay, F the client and its cryptography, D the deployment, S the build
 
 - **F14, accepted:** the client accepts upper-case message IDs. The relay refuses them, and the exact text is authenticated.
 - **F18, fixed:** nothing used the relay's WebSocket except the tests. `secure-chat-client listen` does now.
-- **S5, no change:** CodeQL's four open alerts are false positives. The TLS lab does set TLS 1.3 as its minimum. The smoke test offers TLS 1.2 to see it refused. The log line that CodeQL doubts is JSON, which escapes line breaks.
+- **S5, accepted:** CodeQL had four open alerts. One led to a change: the smoke test could have used TLS 1.2 where nothing needed it, and now it cannot. The other three are false positives. The TLS lab does set TLS 1.3 as its minimum, and the log line that CodeQL doubts is JSON, which escapes line breaks.
+
+### Mistakes in the fixes
+
+Checking the fixes showed two mistakes in them. Neither reached `main`:
+
+- **The first time limit against slow clients (D1) made Caddy crash** whenever a WebSocket outlived it, because of a bug in Caddy 2.11.9. Caddy survives such a crash, so all 64 checks passed. Only its log showed it. Another setting does the same job without the bug, and the rehearsal now fails when a crash is in the logs.
+- **`listen` followed redirects**, so a relay could have sent its users to any other address. It follows none now, and a test proves it.
 
 ## Why some risks are accepted
 
