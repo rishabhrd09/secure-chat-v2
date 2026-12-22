@@ -75,7 +75,13 @@ Guardrails:
    ```bash
    brew install --cask session-manager-plugin
    ```
-   Docker has to be running, with Compose. Docker Desktop has both. With Colima: `brew install colima docker docker-compose docker-buildx`, do what Homebrew says about Docker plugins, then `colima start`. Check that the AWS CLI works:
+   Docker has to be running, with Compose. Docker Desktop has both. With Colima: `brew install colima docker docker-compose docker-buildx`, do what Homebrew says about Docker plugins, then `colima start`.
+
+   Now sign in as that administrator. Enter `default` as the profile name, because the commands in this guide name no profile:
+   ```bash
+   aws configure sso
+   ```
+   This prints your account number if it worked. When the sign-in expires, `aws sso login --profile default` renews it.
    ```bash
    aws sts get-caller-identity
    ```
