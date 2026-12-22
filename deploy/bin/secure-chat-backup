@@ -28,7 +28,8 @@ main() {
   : "${BACKUP_URI:?BACKUP_URI is not set}"
   local name
   name="secure_chat-$(date -u +%Y%m%dT%H%M%SZ).dump"
-  tmp=$(mktemp "${TMPDIR:-/tmp}/secure-chat-backup.XXXXXX")
+  # Not /tmp, which Amazon Linux keeps in memory: a long queue makes a large dump.
+  tmp=$(mktemp "${TMPDIR:-/var/tmp}/secure-chat-backup.XXXXXX")
 
   compose exec -T --user postgres postgres \
     pg_dump --format=custom --dbname=secure_chat >"$tmp"
