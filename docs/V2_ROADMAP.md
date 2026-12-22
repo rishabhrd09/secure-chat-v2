@@ -31,7 +31,7 @@
 | Gap (v1) | Fix | Test file (failed on v1) | ADR |
 |---|---|---|---|
 | One junk envelope blocked a recipient's inbox forever; only the first page was read | Per-message isolation; quarantine and rejected ack; held messages on key change; full paging; AEAD-bound de-duplication | `tests/test_poison_messages.py` | [007](adr/007-quarantine-poison-messages.md) |
-| Private keys, token and chain keys stored as plaintext JSON | Argon2id + AES-256-GCM state file with an authenticated header and bounded KDF; `migrate-state` | `tests/test_state_encryption.py` | [008](adr/008-encrypt-local-state-at-rest.md) |
+| Private keys, token and chain keys stored as plaintext JSON | Argon2id + AES-256-GCM state file with an authenticated header and bounded KDF | `tests/test_state_encryption.py` | [008](adr/008-encrypt-local-state-at-rest.md) |
 | WebSocket ticket in the URL query string | Ticket only in the first frame, with an auth timeout | `tests/test_websocket.py` | [009](adr/009-websocket-ticket-in-first-frame.md) |
 | Ciphertext and session-init kept forever | Purge on ack; TTL purge job; digest-based idempotency; schema guard | `tests/test_retention.py` | [006](adr/006-purge-ciphertext-after-delivery.md) |
 | `revoked` column never set | Self and operator revocation; 410 for peers; purge; reserved IDs; client handling | `tests/test_revocation.py` | [010](adr/010-device-revocation.md) |

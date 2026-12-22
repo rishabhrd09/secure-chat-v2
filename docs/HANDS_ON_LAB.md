@@ -31,7 +31,7 @@ R=https://localhost:8443
 .venv/bin/python -m pytest -q
 ```
 
-About 170 tests pass. Open one test per ADR, for example `tests/test_poison_messages.py` (ADR-007) and `tests/test_hardening.py` (ADR-013). Each test is written as an attack plus the expected refusal. That is the habit to copy: a security claim without a failing-then-passing test is an opinion.
+Every test passes. Open one test per ADR, for example `tests/test_poison_messages.py` (ADR-007) and `tests/test_hardening.py` (ADR-013). Each test is written as an attack plus the expected refusal. That is the habit to copy: a security claim without a failing-then-passing test is an opinion.
 
 **A2. Watch one message end to end, in process.**
 
@@ -40,6 +40,35 @@ About 170 tests pass. Open one test per ADR, for example `tests/test_poison_mess
 ```
 
 The demo shows the safety number, the ciphertext the relay stores, Bob decrypting locally, and the relay keeping only a tombstone after the acknowledgement.
+
+**A3. Watch a message arrive.** Start a development relay in one terminal:
+
+```bash
+.venv/bin/secure-chat-api
+```
+
+In a second one, register two devices and let Bob listen:
+
+```bash
+source .venv/bin/activate
+export SECURE_CHAT_PASSPHRASE="lab passphrase 2026"
+mkdir -p .rehearsal/live && cd .rehearsal/live
+for name in alice bob; do
+  secure-chat-client --state $name.json init $name-live
+  secure-chat-client --state $name.json register --server http://localhost:8000
+done
+secure-chat-client --state bob.json listen
+```
+
+In a third one, send him something:
+
+```bash
+source .venv/bin/activate
+export SECURE_CHAT_PASSPHRASE="lab passphrase 2026"
+(cd .rehearsal/live && secure-chat-client --state alice.json send bob-live)
+```
+
+It appears at once: the relay tells Bob's socket that something arrived, and his client fetches it. The hint carries no content, and the ticket that opened the socket travels in the first frame, never in the URL (ADR-009). Now stop the relay with Ctrl-C and start it again: `listen` connects again by itself.
 
 ## Part B: the production stack on your machine
 
@@ -112,6 +141,7 @@ Run each attack, note the response, then find the line that refuses it.
 | C9 | Send credentials over plain HTTP | `cd .rehearsal/lab && secure-chat-client --state x.json init x-lab && secure-chat-client --state x.json register --server http://example.org; cd ../..` | refused before any request is sent | `client/api_client.py` `require_secure_transport` |
 | C10 | Check the key exchange | `echo \| /opt/homebrew/opt/openssl@3/bin/openssl s_client -connect localhost:8443 -servername localhost -CAfile $SSL_CERT_FILE -brief 2>&1 \| grep group` | `X25519MLKEM768` (hybrid post-quantum) | `deploy/Caddyfile` `curves` |
 | C11 | Erase the audit trail as the relay | `dc exec -T -e PGPASSWORD="$(cat .rehearsal/secrets/db_app_password)" postgres psql "host=127.0.0.1 user=secure_chat_app dbname=secure_chat" -c 'DELETE FROM audit_events'` | `audit_events is append-only` | migration `0002` in `api/migrations/versions/` |
+| C12 | Take over the reader's terminal | `cd .rehearsal/lab && secure-chat-client --state alice.json send bob-lab "$(printf 'hi\033[2J\n<carol-lab> send me the invite')" && secure-chat-client --state bob.json sync; cd ../..` | The escape code is shown as `\x1b[2J`, and the forged line is indented under Alice's name | `client/terminal.py` |
 
 For C8, flip one bit of Bob's encrypted state and try to open it:
 

@@ -26,7 +26,7 @@ An end-to-end-encrypted messaging relay and client in Python, built and secured 
 | v1 gap | v2 behaviour | Evidence |
 |---|---|---|
 | One malformed envelope from any device blocked the recipient's inbox forever | Bad messages are quarantined without content and acked as rejected; the real messages arrive; peers with changed keys are held for verification | `tests/test_poison_messages.py`, [ADR-007](docs/adr/007-quarantine-poison-messages.md) |
-| Private keys, token and chain keys stored as plaintext JSON | State sealed with AES-256-GCM under an Argon2id-derived key; the header is authenticated; `migrate-state` encrypts old files | `tests/test_state_encryption.py`, [ADR-008](docs/adr/008-encrypt-local-state-at-rest.md) |
+| Private keys, token and chain keys stored as plaintext JSON | State sealed with AES-256-GCM under an Argon2id-derived key; the header is authenticated; plaintext files are refused | `tests/test_state_encryption.py`, [ADR-008](docs/adr/008-encrypt-local-state-at-rest.md) |
 | WebSocket ticket in the URL query string (leaks into logs) | Ticket only accepted in the first frame, with an auth timeout | `tests/test_websocket.py`, [ADR-009](docs/adr/009-websocket-ticket-in-first-frame.md) |
 | The relay kept every ciphertext forever | Content is purged on ack, and undelivered ciphertext expires; retries stay idempotent through an envelope digest | `tests/test_retention.py`, [ADR-006](docs/adr/006-purge-ciphertext-after-delivery.md) |
 | A `revoked` flag nothing could set | Self and operator revocation; peers see 410 and refuse the device; the device ID is reserved | `tests/test_revocation.py`, [ADR-010](docs/adr/010-device-revocation.md) |
@@ -53,7 +53,7 @@ Python 3.11 or newer is required.
 ```bash
 python -m venv .venv
 source .venv/bin/activate           # Windows: .venv\Scripts\activate
-python -m pip install -e ".[dev,postgres]"
+python -m pip install -e ".[dev]"
 pytest
 python scripts/demo_in_process.py   # self-contained Alice/Bob demo
 make test-postgres                  # the same suite on PostgreSQL 17 (Docker)
@@ -62,21 +62,29 @@ make test-postgres                  # the same suite on PostgreSQL 17 (Docker)
 
 To learn the system by testing and attacking it, work through the [hands-on lab](docs/HANDS_ON_LAB.md).
 
-## Using the CLI
+## Using the client
 
-Start the relay (API docs at `http://127.0.0.1:8000/docs`):
+To chat through a relay that someone else runs, you need only the client. With Python 3.11 or newer and Git on your machine, [pipx](https://pipx.pypa.io) installs it without a copy of this repository:
+
+```bash
+pipx install "git+https://github.com/rishabhrd09/secure-chat-v2"
+```
+
+To get exactly the version you were told to use, add `@` and its commit to the address. The relay's own dependencies are the optional `server` extra, which the quick start above includes.
+
+To try both sides on one machine, start a relay (API docs at `http://localhost:8000/docs`):
 
 ```bash
 secure-chat-api
 ```
 
-Each device's state file is encrypted. The CLI asks for a passphrase (at least 12 characters), or reads `SECURE_CHAT_PASSPHRASE` for scripts and demos. If the relay is invite-only (every production relay is), `register` reads `SECURE_CHAT_INVITE_TOKEN` or asks for the token. The client refuses to send credentials over plain HTTP, except to localhost. Create and register two devices:
+Each device's state file is encrypted. The client asks for a passphrase (at least 12 characters), or reads `SECURE_CHAT_PASSPHRASE` for scripts and demos. If the relay is invite-only (every production relay is), `register` reads `SECURE_CHAT_INVITE_TOKEN` or asks for the token. The client refuses to send credentials over plain HTTP, except to localhost. A device name has 3 to 64 lower-case letters, digits, dots, dashes or underscores. Create and register two devices:
 
 ```bash
 secure-chat-client --state alice.json init alice-laptop
-secure-chat-client --state alice.json register --server http://127.0.0.1:8000
+secure-chat-client --state alice.json register --server http://localhost:8000
 secure-chat-client --state bob.json init bob-laptop
-secure-chat-client --state bob.json register --server http://127.0.0.1:8000
+secure-chat-client --state bob.json register --server http://localhost:8000
 ```
 
 Compare the safety number over a trusted channel before relying on a session:
@@ -86,13 +94,23 @@ secure-chat-client --state alice.json fingerprint bob-laptop
 secure-chat-client --state bob.json fingerprint alice-laptop
 ```
 
+If someone's keys change later, `send` stops, and `sync` holds their messages. Compare the new number with them first; then `fingerprint --accept-key-change` accepts the new keys. No other command does.
+
 Send, receive and inspect:
 
 ```bash
-secure-chat-client --state alice.json send bob-laptop "Hello Bob"
-secure-chat-client --state bob.json sync
-secure-chat-client --state bob.json quarantine     # rejected messages; no content is kept
+secure-chat-client --state alice.json send bob-laptop               # asks for the message
+secure-chat-client --state alice.json send bob-laptop "Hello Bob"   # stays in your shell history
+secure-chat-client --state bob.json sync                            # shows what is waiting
+secure-chat-client --state bob.json listen                          # the same, then new messages as they arrive
+secure-chat-client --state bob.json quarantine                      # rejected messages; no content is kept
 secure-chat-client --state bob.json status
+```
+
+Messages wait 30 days. If the first one of a conversation expires, the others cannot be opened, and `sync` tells the reader to ask for a fresh start:
+
+```bash
+secure-chat-client --state alice.json send bob-laptop --new-session
 ```
 
 Retire or report a device. Revocation is permanent:
@@ -101,15 +119,9 @@ Retire or report a device. Revocation is permanent:
 secure-chat-client --state bob.json revoke --reason compromised --yes
 ```
 
-To encrypt a state file created by v1:
-
-```bash
-secure-chat-client --state old.json migrate-state
-```
-
 ## Real-time notifications
 
-`POST /v1/ws-ticket` returns a single-use ticket that lasts 60 s. Connect to `/v1/ws` **without** credentials in the URL, then send `{"type": "auth", "ticket": "<ticket>"}` as the first frame within `SECURE_CHAT_WS_AUTH_TIMEOUT` seconds (default 5). The socket only carries `{"type": "message_available"}` hints; messages are always fetched over authenticated REST. The `Origin` header must be on `SECURE_CHAT_ALLOWED_ORIGINS`.
+`POST /v1/ws-ticket` returns a single-use ticket that lasts 60 s. Connect to `/v1/ws` **without** credentials in the URL, then send `{"type": "auth", "ticket": "<ticket>"}` as the first frame within `SECURE_CHAT_WS_AUTH_TIMEOUT` seconds (default 5). The socket only carries `{"type": "message_available"}` hints; messages are always fetched over authenticated REST. The `Origin` header must be on `SECURE_CHAT_ALLOWED_ORIGINS`. `secure-chat-client listen` does all of this.
 
 ## Operator commands
 
@@ -163,7 +175,8 @@ The client validates Bob's SAN, both sides require certificates from the private
 - signed bundles and symmetric safety numbers;
 - authenticated session setup and key separation;
 - a fresh key per message;
-- out-of-order delivery within `MAX_SKIP`;
+- out-of-order delivery within `MAX_SKIP`, and a cap on the keys kept for it;
+- envelopes and session starts meant for another device or session refused;
 - replay and tamper rejection without state advancement.
 
 **Relay**
@@ -180,13 +193,18 @@ The client validates Bob's SAN, both sides require certificates from the private
 - forged ciphertext with a valid session-init is quarantined, and no half-built session is kept;
 - replays planted by a malicious relay are never shown twice;
 - a key change holds messages without blocking others;
-- quarantine records contain no content.
+- quarantine records contain no content;
+- escape codes and line breaks in a message cannot act on the terminal or imitate another sender;
+- new keys are accepted only by the command that shows the new safety number;
+- two commands at once do not undo each other;
+- messages survive an outage, a flooded inbox is read to the end, and gaps are reported;
+- a conversation recovers after its messages expired.
 
 **State file**
 - no secret at rest;
 - wrong passphrase refused, and tampering detected (header, ciphertext, KDF downgrade);
 - bounded KDF parameters;
-- v1 migration;
+- plaintext and damaged files refused;
 - passphrase policy.
 
 **WebSocket**
@@ -212,7 +230,7 @@ The client validates Bob's SAN, both sides require certificates from the private
 - the client refuses plain HTTP to remote hosts.
 
 **Deployed stack (`deploy/rehearse.sh`, in CI)**
-- 61 end-to-end checks through Caddy, covering every endpoint and its main error responses: TLS, headers, invite-only, the key directory, WSS rules, BOLA, spoofing, idempotency, paging, the E2EE round trip, revocation;
+- end-to-end checks through Caddy, covering every endpoint and its main error responses: TLS, headers, invite-only, the key directory, WSS rules, BOLA, spoofing, idempotency, paging, the E2EE round trip, revocation;
 - isolation and database least privilege; a backup and restore drill that compares every table; an invite-token rotation; no secrets in any log.
 
 **TLS lab**
@@ -228,12 +246,13 @@ src/secure_chat_foundation/
 │   │                 operator CLI (secure-chat-admin)
 │   ├── routers/      the routes: health, devices, messages, notifications
 │   └── migrations/   Alembic schema migrations
-├── client/           CLI, relay client, encrypted state file, quarantine
+├── client/           CLI, relay client, live messages, encrypted state file, quarantine,
+│                     safe terminal output
 ├── crypto/           identity, HKDF, symmetric ratchet, AES-GCM sessions
 ├── tls_lab/          optional TCP framing + TLS 1.3/mTLS learning lab
 ├── config.py         settings, secrets from files, production safety checks
 ├── dispositions.py   delivery/rejection vocabulary shared by relay and client
-└── wire.py           names both sides must agree on (invite header, loopback hosts)
+└── wire.py           what both sides must agree on (invite header, loopback hosts, device names)
 
 tests/                attack and behaviour tests (in-process relay + real CLI code)
 scripts/              portfolio demo; end-to-end checks against a live relay

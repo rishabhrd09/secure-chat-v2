@@ -16,12 +16,15 @@ Every claim below is backed by code and an automated test or check. Items marked
 - **v2:** A new session is stored only after its first message authenticates.
 - Replayed or already-consumed messages are rejected.
 - **v2:** A replay is never shown twice, even when a malicious relay re-queues a delivered envelope. De-duplication uses `(sender, client_message_id)`, which is bound into the AAD, and the receive ratchet is the backstop.
-- Bounded skipped-key processing supports ordinary out-of-order delivery.
+- Messages that arrive out of order still open, within a gap of 50. A session keeps at most 50 keys for missing messages and forgets the oldest first.
 
 **Inbox robustness (v2)**
 - One bad envelope cannot block an inbox. Messages that fail parsing, session setup, authentication, replay, skip or revocation checks are quarantined, recorded without content, and acknowledged as rejected.
-- `sync` reads up to 50 inbox pages per run and reports when more are waiting.
-- Messages from a peer whose key changed are held, not discarded, until the user verifies the new safety number.
+- `sync` reads up to 50 inbox pages per run and reports when more are waiting. When the relay limits the rate, it waits as long as the relay asks and goes on.
+- Messages from a peer whose key changed are held, not discarded, until the user verifies the new safety number. Only `fingerprint --accept-key-change` accepts new keys, and it shows that number. First contact with a device shows its number too.
+- One peer can open at most 50 sessions with a device. Further ones are refused, so nobody can grow another person's state file without limit.
+- When a message arrives, `sync` reports earlier ones that did not. A relay that drops the newest messages is noticed only once a later one gets through.
+- Text from other people and from the relay cannot act on the terminal: control and invisible characters are shown as escapes. A message cannot pass for one from somebody else, because only the sender's name stands at the left margin.
 
 **Relay storage**
 - The relay stores ciphertext, never plaintext or client private keys.
@@ -34,11 +37,12 @@ Every claim below is backed by code and an automated test or check. Items marked
 - The client state file (identity keys, token, chain keys, skipped keys) is encrypted with AES-256-GCM under an Argon2id-derived key (t=3, 64 MiB, p=4).
 - The header is authenticated, so edits and KDF downgrades fail.
 - KDF parameters are bounded before derivation.
-- v1 plaintext files are refused until `migrate-state` encrypts them.
+- Plaintext files are refused.
+- A command locks the file until it is done, so two commands at once do not undo each other's changes.
 
 **Relay authorization**
 - Bearer authorization binds message send, inbox and ack to a device. Acknowledging another device's message gets the same 404 as a message that does not exist, so callers cannot probe which IDs are in use.
-- Every envelope field is checked for format and length before anything else uses it: canonical UUIDs, bounded device IDs, version 1, and keys, nonces and signatures of their exact sizes. Bad input is a 422, never a server error.
+- Every envelope field is checked for format and length before anything else uses it: canonical UUIDs, bounded lower-case device IDs, version 1, and keys, nonces and signatures of their exact sizes. Bad input is a 422, never a server error.
 - Duplicate client UUIDs are idempotent, and conflicting counters are rejected.
 - Rejection reasons on ack are a fixed, content-free list and are audited.
 
@@ -97,6 +101,7 @@ Checked by `scripts/smoke_test.py` and `deploy/rehearse.sh` (locally now; in CI 
 - No protection from compromised endpoints.
 - A passphrase-encrypted file is not an OS keystore. It is only as strong as the passphrase against offline guessing, and Python cannot reliably wipe keys from memory.
 - No guarantee that purged data is gone from database backups, filesystem snapshots or storage media.
+- A client installed with pipx takes its dependencies from PyPI, at the newest versions the package allows. Only the relay image is built from the hash-pinned list.
 
 **Network and operations**
 - No metadata anonymity: the relay sees device IDs, routing, timing, sizes, delivery status and rejection categories.

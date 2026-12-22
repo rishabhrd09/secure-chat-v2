@@ -10,4 +10,10 @@ Each inbox message is now processed in isolation, and sync keeps reading pages (
 - A new session is stored only after its first message authenticates. Commit-after-verify (ADR-005) now covers session creation as well as the ratchet.
 - Duplicates are recognised by `(sender, client_message_id)`, which is bound into the AES-GCM associated data. v1 used the relay-assigned message ID, which a relay controls and SQLite even reuses. A replay is never shown twice: the de-duplication cache catches it first, and the receive ratchet rejects it if the cache misses.
 
-Limits: quarantine discards the content, so a legitimate message rejected because of local state loss is not recoverable; the sender has to start a new session. The rejection reasons are visible to the relay operator, and only as coarse categories.
+A review on 2026-12-22 found that a sender could still grow the reader's state file without limit, and that some conversations could not recover. Since then:
+- A session keeps at most 50 keys for skipped messages and forgets the oldest first.
+- One peer can open at most 50 sessions with a device. Further ones are refused as `invalid_session_init`. Dropping old sessions instead would be wrong: a malicious relay could then deliver their first message again as new.
+- When the first message of a session expires, or more than 50 in a row, nothing after it can be opened. `sync` says so and tells the reader to ask the sender for `send --new-session`.
+- `sync` reports how many earlier messages did not arrive.
+
+Limits: quarantine discards the content, so a legitimate message rejected because of local state loss is not recoverable. A peer who really starts a 51st session needs a new device on either side. The rejection reasons are visible to the relay operator, and only as coarse categories.

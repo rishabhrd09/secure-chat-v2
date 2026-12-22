@@ -7,12 +7,13 @@
 3. An unrelated registered device cannot read or acknowledge another device's envelope.
 4. Ciphertext or authenticated-metadata modification is detected.
 5. Replayed messages are never shown twice, and duplicate submissions are idempotent at the relay.
-6. A malicious message-number jump cannot force unbounded key derivation.
-7. A peer-key change is visible instead of silently trusted.
+6. A malicious message-number jump cannot force unbounded key derivation, and no sender can make a client store keys or sessions without limit.
+7. A peer-key change is visible, with the safety number to compare, instead of silently trusted.
 8. One malicious device cannot block another device's inbox (v2).
 9. A stolen state file does not reveal keys without the passphrase (v2).
 10. A lost or compromised device can be cut off (v2).
 11. A STARTTLS refusal in the optional lab causes a strict client to abort.
+12. A message cannot control the reader's terminal or pass for one from somebody else.
 
 ## Assets
 
@@ -58,7 +59,7 @@ This table summarises the application after Phase 0, plus the transport row from
 
 | Category | Example | Implemented control | Remaining risk |
 |---|---|---|---|
-| Spoofing | Submit as Alice using Charlie's token; claim an unused device ID | Sender must equal the authenticated device; bundle self-signature; revoked IDs reserved; production registration needs the invite token | A stolen token works until revoked; anyone holding the shared invite can still squat unused IDs |
+| Spoofing | Submit as Alice using Charlie's token; claim an unused device ID or a look-alike of a used one; forge a line from Alice inside a message | Sender must equal the authenticated device; bundle self-signature; revoked IDs reserved; lower-case IDs only; production registration needs the invite token; message text is escaped and indented | A stolen token works until revoked; anyone holding the shared invite can still squat unused IDs |
 | Tampering | Flip ciphertext or recipient ID; edit the local state file | AES-GCM with AAD; server validation; authenticated state-file header | Endpoint malware can alter plaintext before encryption |
 | Repudiation | Deny registration, ack or revocation | Audit events with actor, outcome and resource, including rejection reasons and revocations; the relay cannot rewrite or delete them (a trigger refuses UPDATE and DELETE) | The schema owner and root on the host can still clear the log; it is not a legal non-repudiation system |
 | Information disclosure | Read the database, a state file or logs | No plaintext or private keys on the server; content purged on ack; encrypted state; no tickets in URLs | Metadata remains visible; backups may retain purged rows |
@@ -67,7 +68,7 @@ This table summarises the application after Phase 0, plus the transport row from
 
 ## Key-directory substitution
 
-A bundle self-signature proves that the agreement key is bound to the signing key inside that bundle. It does **not** prove that the directory gave every user the correct bundle. The client therefore pins the first bundle and refuses silent changes. v2 holds incoming messages from a peer whose bundle changed, instead of aborting sync, and tells the user how to verify the safety number.
+A bundle self-signature proves that the agreement key is bound to the signing key inside that bundle. It does **not** prove that the directory gave every user the correct bundle. The client therefore pins the first bundle and refuses silent changes. v2 holds incoming messages from a peer whose bundle changed, instead of aborting sync. It shows the new safety number, says what a change can mean, and accepts the new bundle only through a command of its own.
 
 A production system should add an account/device model, authenticated device-change events, and key transparency. Trust-on-first-use is a documented limitation, not a complete solution.
 
@@ -95,7 +96,7 @@ Malware can read plaintext, private keys, screen contents and future messages, a
 
 ## Abuse and privacy boundaries
 
-The relay can observe device IDs, sender and recipient routing, timestamps, approximate ciphertext size, IP addresses at the transport layer, delivery status and coarse rejection reasons. It can drop or delay envelopes; the client detects duplicates and replays. E2EE does not create anonymity or availability.
+The relay can observe device IDs, sender and recipient routing, timestamps, approximate ciphertext size, IP addresses at the transport layer, delivery status and coarse rejection reasons. It can drop or delay envelopes; the client detects duplicates and replays, and reports a gap as soon as a later message arrives. E2EE does not create anonymity or availability.
 
 ## Deployment (Phase 1)
 

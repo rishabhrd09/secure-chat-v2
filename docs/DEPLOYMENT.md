@@ -87,7 +87,7 @@ Guardrails:
 ./deploy/rehearse.sh
 ```
 
-This builds the image and starts the production stack on your machine. Caddy signs certificates with its own local CA instead of Let's Encrypt. The script then runs 61 end-to-end checks through Caddy (every endpoint, with its main error responses), checks isolation and database privileges, runs a backup-and-restore drill, rotates the invite token, and fails if any secret or bearer token appears in any log. If it passes here, the stack is right; what is left is AWS and DNS. `./deploy/rehearse.sh down` removes it.
+This builds the image and starts the production stack on your machine. Caddy signs certificates with its own local CA instead of Let's Encrypt. The script then runs the end-to-end checks through Caddy (every endpoint, with its main error responses), checks isolation and database privileges, runs a backup-and-restore drill, rotates the invite token, and fails if any secret or bearer token appears in any log. If it passes here, the stack is right; what is left is AWS and DNS. `./deploy/rehearse.sh down` removes it.
 
 ## Step 2: create the infrastructure (first apply)
 
@@ -154,7 +154,7 @@ export SECURE_CHAT_INVITE_TOKEN="$(eval "$(terraform -chdir=deploy/terraform out
 .venv/bin/python scripts/smoke_test.py --url https://yourname.duckdns.org
 ```
 
-These are the same 61 checks as the rehearsal, now over the internet with a Let's Encrypt certificate. They register three throwaway devices and revoke them all. Run them at most once a minute: they use 8 of the 10 registrations an IP may make per minute (they wait and retry if they hit the limit). Two optional outside opinions: [SSL Labs](https://www.ssllabs.com/ssltest/) for the TLS configuration, and [securityheaders.com](https://securityheaders.com/) for the headers.
+These are the same checks as in the rehearsal, now over the internet with a Let's Encrypt certificate. They register three throwaway devices and revoke them all. Run them at most once a minute: they use 8 of the 10 registrations an IP may make per minute (they wait and retry if they hit the limit). Two optional outside opinions: [SSL Labs](https://www.ssllabs.com/ssltest/) for the TLS configuration, and [securityheaders.com](https://securityheaders.com/) for the headers.
 
 To check the post-quantum key exchange yourself (Homebrew's OpenSSL is 3.5 or newer):
 
@@ -166,14 +166,39 @@ It should show `TLSv1.3` and `X25519MLKEM768`.
 
 ## Step 7: use it
 
-With `SECURE_CHAT_INVITE_TOKEN` exported as above:
+You and a friend each do this on your own laptop. Neither needs a copy of this repository, only Python 3.11 or newer, Git, [pipx](https://pipx.pypa.io) and the client:
 
 ```bash
-secure-chat-client --state alice.json init alice-laptop
-secure-chat-client --state alice.json register --server https://yourname.duckdns.org
+pipx install "git+https://github.com/rishabhrd09/secure-chat-v2"
 ```
 
-Give the invite token to a friend over a channel you trust. Compare safety numbers (`fingerprint`) before relying on a conversation.
+Over a channel you already trust, give your friend the relay's address, the invite token and your device name, and get theirs. The invite token lets anyone register, so treat it like a password. Then each of you creates a device with a name of your own, and registers it. `register` asks for the invite token:
+
+```bash
+secure-chat-client init alice-laptop
+```
+```bash
+secure-chat-client register --server https://yourname.duckdns.org
+```
+
+The device lives in the encrypted file `.secure-chat-client.json` in the current folder, so run every command from the same folder, or name the file with `--state`.
+
+Call each other, and compare the safety number. Both of you must see the same 60 digits:
+
+```bash
+secure-chat-client fingerprint bob-laptop
+```
+
+Now talk. `listen` shows what is waiting and then every new message; `send`, in a second terminal, asks for your message:
+
+```bash
+secure-chat-client listen
+```
+```bash
+secure-chat-client send bob-laptop
+```
+
+Messages for someone who is offline wait on the relay, encrypted, for up to 30 days.
 
 ## Operations runbook
 

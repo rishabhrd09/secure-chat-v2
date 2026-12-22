@@ -32,11 +32,14 @@ The client device is trusted for plaintext. The relay is trusted to authenticate
 
 - generate and retain X25519 agreement and Ed25519 signing private keys;
 - sign the public bundle and session-init message;
-- pin peer public bundles and expose a safety number;
+- pin peer public bundles, and show the safety number at first contact and when keys change;
 - derive root and directional chain keys;
 - encrypt/decrypt locally;
 - retain ratchet state and reject replay;
-- persist an exact outbox envelope before network I/O so retries do not reuse or lose key state.
+- persist an exact outbox envelope before network I/O so retries do not reuse or lose key state;
+- lock the state file while a command runs, so two commands cannot undo each other's changes;
+- show a message, then save, then acknowledge it, so an interruption never loses one;
+- in `listen`, treat what comes over the WebSocket as a hint only: messages always go through `sync`.
 
 ### FastAPI relay
 
@@ -107,7 +110,7 @@ Changing any authenticated field causes decryption to fail.
 
 ## Out-of-order and replay behavior
 
-The receiver may derive and temporarily retain skipped keys within `MAX_SKIP=50`. A message older than the current chain is accepted only if its skipped key is still present. Once consumed, the key is removed, so the same envelope becomes a replay.
+A message may skip at most `MAX_SKIP=50` numbers. The receiver keeps the keys of skipped messages, at most 50 per session, and forgets the oldest first. A message older than the current chain is accepted only if its skipped key is still present. Once consumed, the key is removed, so the same envelope becomes a replay.
 
 A candidate receive state is computed first. It is committed only after AES-GCM authentication succeeds. This prevents a forged packet from advancing and desynchronizing the ratchet.
 
