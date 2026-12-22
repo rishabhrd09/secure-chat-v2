@@ -26,7 +26,7 @@ Every claim below is backed by code and an automated test or check. Items marked
 **Relay storage**
 - The relay stores ciphertext, never plaintext or client private keys.
 - **v2:** Ciphertext and session-init are purged when the recipient acknowledges a message (delivered or rejected).
-- **v2:** Undelivered ciphertext expires after a configurable TTL. The relay runs the purge itself every hour, and `secure-chat-admin purge` runs it on demand.
+- **v2:** Undelivered ciphertext expires after a configurable TTL. The relay runs the purge itself every hour, and `secure-chat-admin purge` runs it on demand. It works in batches, so a large queue cannot exhaust the relay's memory or run into the database's time limit.
 - **v2:** Retries stay idempotent after the purge, using a SHA-256 envelope digest.
 - **v2:** The schema is managed by migrations that are tested against the models on SQLite and PostgreSQL. A v1 database is refused with guidance.
 
@@ -42,16 +42,21 @@ Every claim below is backed by code and an automated test or check. Items marked
 - Duplicate client UUIDs are idempotent, and conflicting counters are rejected.
 - Rejection reasons on ack are a fixed, content-free list and are audited.
 
+**Limits (v2)**
+- One sender can have at most 200 undelivered messages, and a relay at most 50 active devices, so the queue stays under 2 GB. Beyond that the relay answers 507; the client keeps the message and sends it later.
+- A signed-in device is counted by its name, so it gets no fresh allowance from another address. Everyone else is counted by address: registrations, WebSocket connections and failed sign-ins. An address that failed too often is refused before the relay asks the database.
+
 **WebSocket (v2)**
 - WebSocket tickets are single-use, expire after 60 s, and are only accepted in the first frame, never in the URL.
-- A socket that does not authenticate within the timeout is closed.
+- A ticket that arrives in a URL anyway is used up by the refusal, and the relay does not log it.
+- A socket that does not authenticate within the timeout is closed. After that its frames count against the device's rate limit.
 - The Origin allowlist still applies.
 
 **Device revocation (v2)**
 - A device can revoke itself, and an operator can revoke a lost device.
-- Its token stops working and queued ciphertext for it is purged. A WebSocket ticket issued before the revocation can no longer open a socket.
+- Its token stops working at once, even if the clean-up that follows fails. Then its queue is purged, both what others sent to it and what it sent. A WebSocket ticket issued before the revocation can no longer open a socket.
 - Its ID can never be registered again.
-- Peers see `410 Gone`, refuse to send to it, and quarantine messages it had queued.
+- Peers see `410 Gone` and refuse to send to it. A message from it that still reaches them is quarantined, not shown.
 
 **TLS lab:** requires a trusted private CA, a client certificate, a hostname match and TLS 1.3.
 
@@ -101,6 +106,7 @@ Checked by `scripts/smoke_test.py` and `deploy/rehearse.sh` (locally now; in CI 
 **Network and operations**
 - No metadata anonymity: the relay sees device IDs, routing, timing, sizes, delivery status and rejection categories.
 - No distributed abuse prevention (the rate limiter is per process) or high-availability deployment: the relay is one host in one region, with daily backups.
+- The storage limits stop one person from filling the relay, not every nuisance. Two devices that work together, one sending and one acknowledging, can still write about 160 MB of metadata and audit rows a day. One holder of the invite token can register all 50 devices, until the operator revokes them. Somebody who shares your address, for example in an office, can get it refused for a minute at a time with 120 failed sign-ins. Requests that arrive at the same moment can pass a limit by a few.
 - No central log retention or alerting yet (Phase 3).
 - The deployment trusts AWS, the DuckDNS login (whoever controls it can get certificates for the name), Let's Encrypt, the base images' maintainers, and Alpine's package repository (the image build applies its security fixes).
 

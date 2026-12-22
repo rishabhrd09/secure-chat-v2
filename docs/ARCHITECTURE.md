@@ -44,10 +44,11 @@ The client device is trusted for plaintext. The relay is trusted to authenticate
 - issue one high-entropy bootstrap bearer token and store only its SHA-256 digest;
 - bind each message sender to the authenticated device;
 - enforce recipient existence, size, idempotency, session counter uniqueness, and basic session-init consistency;
+- limit how much one sender can queue, how many devices can register, and how often anyone can ask (v2);
 - expose inbox and acknowledgement operations only to the addressed device;
 - purge ciphertext and session-init when a message is acknowledged (delivered or rejected), keeping a content-free tombstone with an envelope digest for idempotency (v2);
 - issue short-lived, single-use WebSocket tickets, accepted only in the first frame (v2);
-- revoke devices on request or by operator command, purging ciphertext queued for them (v2);
+- revoke devices on request or by operator command, then purge what was queued to and from them (v2);
 - notify a device that a message is available without pushing plaintext;
 - log security events without logging secrets or message bodies.
 
@@ -115,9 +116,9 @@ A candidate receive state is computed first. It is committed only after AES-GCM 
 
 | Method | Endpoint | Purpose |
 |---|---|---|
-| `POST` | `/v1/devices/register` | register signed public bundle and receive device token; needs `X-Invite-Token` when the relay is invite-only (always in production) |
+| `POST` | `/v1/devices/register` | register signed public bundle and receive device token; needs `X-Invite-Token` when the relay is invite-only (always in production). `507` when 50 devices are active |
 | `GET` | `/v1/devices/{id}/bundle` | retrieve public identity material (needs a device token) |
-| `POST` | `/v1/messages` | queue one opaque envelope |
+| `POST` | `/v1/messages` | queue one opaque envelope. `507` while 200 of the sender's messages are undelivered |
 | `GET` | `/v1/messages/inbox` | fetch unacknowledged envelopes for authenticated device |
 | `POST` | `/v1/messages/{id}/ack` | acknowledge an envelope addressed to that device, optionally as `rejected` with a reason; purges its content. Another device's message is a 404, like a missing one |
 | `POST` | `/v1/devices/me/revoke` | permanently revoke the calling device (v2) |

@@ -118,23 +118,23 @@ sequenceDiagram
 
 ## 6. Device revocation
 
-Self-revocation and operator revocation run through one function ([ADR-010](adr/010-device-revocation.md)).
+Self-revocation and operator revocation run through one function ([ADR-010](adr/010-device-revocation.md)). It cuts the device off first. The queue is purged afterwards, so a large one can neither delay the revocation nor undo it.
 
 ```mermaid
 flowchart LR
   self["The device itself<br/>POST /v1/devices/me/revoke"] --> revoke["revoke_device()"]
   ops["An operator<br/>secure-chat-admin revoke-device"] --> revoke
   revoke --> token["Token rejected<br/>401"]
-  revoke --> purge["Queued ciphertext<br/>for it purged"]
   revoke --> audit["Audit event<br/>who and why"]
   revoke --> reserve["Device ID<br/>reserved forever"]
   revoke --> gone["Peers get 410 Gone<br/>on bundle and send"]
-  gone --> clients["Clients drop its sessions,<br/>refuse to send to it,<br/>quarantine its queued messages"]
+  revoke -- then --> purge["Messages queued to it<br/>and from it purged"]
+  gone --> clients["Clients drop its sessions,<br/>refuse to send to it,<br/>quarantine what still arrives"]
 ```
 
 ## 7. What the relay keeps about a message
 
-A queued message holds ciphertext and the session-init. A message in any of the four purged states keeps only a content-free tombstone: IDs, counters, timestamps, the disposition and the envelope digest. The tombstone lets retries stay idempotent.
+A queued message holds ciphertext and the session-init. A message in any of the five purged states keeps only a content-free tombstone: IDs, counters, timestamps, the disposition and the envelope digest. The tombstone lets retries stay idempotent.
 
 ```mermaid
 stateDiagram-v2
@@ -145,11 +145,13 @@ stateDiagram-v2
     Rejected
     Expired
     RecipientRevoked
+    SenderRevoked
   }
   Queued --> Delivered: recipient acks
   Queued --> Rejected: acked as rejected
   Queued --> Expired: no ack in 30 days
   Queued --> RecipientRevoked: recipient revoked
+  Queued --> SenderRevoked: sender revoked
   Purged --> [*]: tombstone deleted after 90 days
 ```
 
@@ -293,6 +295,7 @@ flowchart TB
 | Abuse resistance | Poison-message quarantine, held key changes, AEAD-bound de-duplication | `client/cli.py` | `test_poison_messages.py` |
 | Data protection | Purge on delivery, TTLs, tombstones, content-free records | `api/retention.py` | `test_retention.py` |
 | Device lifecycle | Self and operator revocation, 410 semantics, reserved IDs | `api/revocation.py` | `test_revocation.py` |
+| Resource limits | Undelivered messages per sender, active devices, failed sign-ins, WebSocket frames, page sizes | `api/delivery.py`, `api/registration.py`, `api/dependencies.py` | `test_limits.py` |
 | Secure engineering | STRIDE, compromise table, ADRs, tests that fail on v1, CI gates | `docs/`, `.github/workflows/ci.yml` | the whole suite |
 | Production hardening | Fail-closed production settings, invite-only registration, request IDs, JSON audit logs, body limits, probes | `config.py`, `api/middleware.py`, `api/routers/`, `api/logs.py` | `test_config.py`, `test_hardening.py` |
 | Database operations | Alembic migrations, schema-drift test, least-privilege roles, verified backups, restore drill | `api/db.py`, `api/migrations/`, `deploy/` | `test_migrations.py`, `deploy/rehearse.sh` |
