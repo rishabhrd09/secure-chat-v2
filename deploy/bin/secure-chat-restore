@@ -11,8 +11,9 @@
 # The dump is replayed as the schema owner, not the superuser, so a crafted dump
 # can only touch this database's tables.
 #
+# Devices that are revoked now stay revoked, even if the backup is older than that.
 # Devices registered after the backup must register again, and messages queued
-# after it are lost; senders' clients resend what is unacknowledged.
+# after it are lost.
 set -euo pipefail
 
 STACK_DIR=${STACK_DIR:-/opt/secure-chat/stack}
@@ -32,6 +33,49 @@ newest() {
   now=$(date -u +%Y%m%dT%H%M%SZ)
   grep -E '^secure_chat-[0-9]{8}T[0-9]{6}Z\.dump$' |
     awk -v limit="secure_chat-$now.dump" '$0 <= limit' | sort | tail -n 1
+}
+
+# Run a PostgreSQL program as the schema owner. Never as the superuser: a crafted dump can
+# leave a trigger behind, and that would then run as the superuser too. The password file
+# lives only for this command, in the container's tmpfs.
+as_owner() {
+  # shellcheck disable=SC2016 # expanded by the container's shell, not this one
+  compose exec -T postgres sh -c '
+    umask 077
+    printf "127.0.0.1:5432:secure_chat:secure_chat_owner:%s\n" \
+      "$(cat /run/secrets/db_owner_password)" >/tmp/.restore.pgpass
+    PGPASSFILE=/tmp/.restore.pgpass PGHOST=127.0.0.1 PGUSER=secure_chat_owner "$@"
+    status=$?
+    rm -f /tmp/.restore.pgpass
+    exit $status' sh "$@"
+}
+
+owner_psql() {
+  as_owner psql --dbname=secure_chat --no-psqlrc --quiet --set=ON_ERROR_STOP=1 "$@"
+}
+
+# One line per revoked device: its name, and the whole row as JSON.
+revoked_devices() {
+  owner_psql --command="COPY (SELECT id, to_jsonb(d) FROM devices d WHERE revoked) TO STDOUT" \
+    </dev/null
+}
+
+# Revoke them in the restored database too, and add the ones it has never heard of, so
+# that nobody can register their names. The columns go by name, because the backup may
+# come from a release that had fewer of them.
+revoke_again() {
+  owner_psql --single-transaction <<SQL
+CREATE TEMP TABLE kept (id text, device jsonb);
+COPY kept FROM STDIN;
+$1
+\.
+CREATE TEMP TABLE revoked_now AS
+  SELECT (jsonb_populate_record(NULL::devices, device)).* FROM kept;
+UPDATE devices d
+  SET revoked = true, revoked_at = r.revoked_at, revoked_reason = r.revoked_reason
+  FROM revoked_now r WHERE d.id = r.id AND NOT d.revoked;
+INSERT INTO devices SELECT * FROM revoked_now ON CONFLICT DO NOTHING;
+SQL
 }
 
 main() {
@@ -67,22 +111,26 @@ main() {
     exit 1
   fi
 
-  echo "restoring $name"
   compose stop caddy relay
-  # As secure_chat_owner over TCP, with a password file that lives only for this
-  # command in the container's tmpfs. Objects are recreated owned by that role, so
-  # the relay role's grants apply again.
-  # shellcheck disable=SC2016 # expanded by the container's shell, not this one
-  compose exec -T postgres sh -c '
-    umask 077
-    printf "127.0.0.1:5432:secure_chat:secure_chat_owner:%s\n" \
-      "$(cat /run/secrets/db_owner_password)" >/tmp/.restore.pgpass
-    PGPASSFILE=/tmp/.restore.pgpass pg_restore --host=127.0.0.1 \
-      --username=secure_chat_owner --dbname=secure_chat --no-owner --clean --if-exists \
-      --single-transaction --exit-on-error
-    status=$?
-    rm -f /tmp/.restore.pgpass
-    exit $status' <"$tmp"
+  local revoked
+  if ! revoked=$(revoked_devices); then
+    echo "warning: cannot read the current database, so revocations made after the backup" \
+      "are lost: revoke those devices again" >&2
+    revoked=""
+  fi
+  # Said before anything changes: if this script dies halfway, the names are on record.
+  if [ -n "$revoked" ]; then
+    echo "revoked devices, which stay revoked: $(printf '%s\n' "$revoked" | cut -f 1 | xargs)"
+  fi
+  echo "restoring $name"
+  # The objects are recreated owned by this role, so the relay role's grants apply again.
+  as_owner pg_restore --dbname=secure_chat --no-owner --clean --if-exists \
+    --single-transaction --exit-on-error <"$tmp"
+  if [ -n "$revoked" ] && ! revoke_again "$revoked"; then
+    echo "error: $name is restored, but the revoked devices named above may be active again." \
+      "Caddy and the relay stay stopped" >&2
+    exit 1
+  fi
   if [ "$start" = no ]; then
     echo "restored $name; Caddy and the relay stay stopped (deploy to start them)"
     return 0
