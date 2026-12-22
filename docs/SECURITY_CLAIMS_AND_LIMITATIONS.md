@@ -79,7 +79,7 @@ Checked by `scripts/smoke_test.py` and `deploy/rehearse.sh` (locally now; in CI 
 - No secret or bearer token appears in any container log. A gate searches every log for them.
 - Backups are verified before upload and are write-once for the host (no overwrite, no delete). A restore runs as the schema owner, never the superuser. A restore drill deletes every row, restores the backup and checks that every table's row count and contents match.
 - A rotated invite token takes effect on the next deploy, and the old one stops working. The rehearsal checks this on every run: it rotates the token, redeploys the relay, and requires a 403 for the old token and a pass for the new one.
-- Images are built only from hash-pinned wheels and deployed by digest. Release images are scanned before they are signed; the server does not verify signatures yet, and the first deploy uses an image built on your laptop.
+- Images are built only from hash-pinned wheels and deployed by digest. The image starts in production mode, so without its settings it refuses to run. Release images are scanned on both platforms before they are signed; the server does not verify signatures yet, and the first deploy uses an image built on your laptop.
 
 ## Claims intentionally not made
 

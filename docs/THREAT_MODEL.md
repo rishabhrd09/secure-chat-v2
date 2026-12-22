@@ -124,7 +124,7 @@ The deployment ([DEPLOYMENT.md](DEPLOYMENT.md), ADRs [012](adr/012-single-host-a
 | The backup bucket | Metadata and queued ciphertext from the last 30 days | Private bucket, TLS-only policy, KMS encryption, no public access, versioning | Trivy IaC scan |
 | The operator's AWS account | Everything, including the ability to replace the relay | MFA, no root use, a dedicated account, an optional budget alert | Out of band |
 | The DuckDNS login | Point the name elsewhere and get a valid certificate; clients then send bearer tokens there. E2EE still protects content, and safety numbers expose substituted keys | MFA on the login provider; certificate-transparency monitoring (recommended) | Out of band |
-| The image pipeline | A malicious relay can log metadata and serve substituted keys, but cannot decrypt messages | SHA-pinned actions, hash-locked dependencies, image scan before signing, keyless signatures with provenance and SBOM, deploy by digest | `ci.yml`, `release.yml` |
+| The image pipeline | A malicious relay can log metadata and serve substituted keys, but cannot decrypt messages | SHA-pinned actions, hash-locked dependencies and tools, a scan of both platforms before signing in a job that can neither push nor sign, keyless signatures with provenance and SBOM, deploy by digest | `ci.yml`, `release.yml` |
 | A Caddy or relay log | Request metadata | Neither logs bodies, tokens or invite headers, in access or error logs; a gate fails the build if any secret appears in any log, after forcing a failed invited request | `rehearse.sh` leak gate |
 
 ### Residual risks accepted for now
