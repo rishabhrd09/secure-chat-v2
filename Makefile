@@ -35,12 +35,13 @@ lint: ## Run Ruff (lint and format check) and mypy
 audit: ## Run source and dependency checks
 	bandit -q -r src
 	pip-audit
-	pip-audit -r requirements/runtime.txt --disable-pip --require-hashes
+	pip-audit -r requirements/dev.txt --disable-pip --require-hashes
 	pip-audit -r requirements/build.txt --disable-pip --require-hashes
 
 lock: ## Re-pin the container's dependencies with hashes (needs uv)
 	uv pip compile pyproject.toml --extra server --universal --python-version 3.12 --generate-hashes --no-header --quiet -o requirements/runtime.txt
 	printf 'setuptools>=77\n' | uv pip compile - --universal --python-version 3.12 --generate-hashes --no-header --quiet -o requirements/build.txt
+	uv pip compile pyproject.toml --all-extras -c requirements/runtime.txt --universal --python-version 3.12 --generate-hashes --no-header --quiet -o requirements/dev.txt
 
 demo: ## Run the complete in-process Alice/Bob demo
 	$(EXPORT) $(PY) scripts/demo_in_process.py

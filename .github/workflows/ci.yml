@@ -29,16 +29,18 @@ jobs:
         with:
           python-version: "3.12"
           cache: pip
-      # The same hash-pinned versions the container ships, then the dev tools.
-      - run: python -m pip install --require-hashes --no-deps -r requirements/runtime.txt
-      - run: python -m pip install -e ".[dev]"
+      # Everything at its locked version and hash: what the container ships, the
+      # tools that check it, and the build backend.
+      - run: python -m pip install --require-hashes --no-deps -r requirements/dev.txt -r requirements/build.txt
+      - run: python -m pip install --no-deps --no-build-isolation -e .
       - run: ruff check .
       - run: ruff format --check .
       - run: mypy --strict src
       - run: pytest --cov --cov-report=term --junitxml=test-results.xml
       - run: bandit -q -r src
-      - run: pip-audit -r requirements/runtime.txt --disable-pip --require-hashes
-      # The image's build tools are not shipped, but they run on every build.
+      # dev.txt holds everything in runtime.txt, at the same versions. The tools and
+      # the build backend are not shipped, but they run on every build.
+      - run: pip-audit -r requirements/dev.txt --disable-pip --require-hashes
       - run: pip-audit -r requirements/build.txt --disable-pip --require-hashes
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       - name: Lock files match pyproject.toml
@@ -71,8 +73,8 @@ jobs:
         with:
           python-version: "3.12"
           cache: pip
-      - run: python -m pip install --require-hashes --no-deps -r requirements/runtime.txt
-      - run: python -m pip install -e ".[dev]"
+      - run: python -m pip install --require-hashes --no-deps -r requirements/dev.txt -r requirements/build.txt
+      - run: python -m pip install --no-deps --no-build-isolation -e .
       - run: pytest -q
 
   windows:
