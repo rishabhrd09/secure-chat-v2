@@ -40,6 +40,8 @@
 - Found by the full review of the **deployment** and fixed, each with a test or a rehearsal gate:
   - **Restoring a backup brought revoked devices back**, stolen tokens included. The restore now revokes them again before the relay starts. (ADR-010)
   - **A deploy could skip the backup before a migration without saying so**, when PostgreSQL was stopped or Docker returned an error. It now stops, unless the host has no database yet.
+  - **The rehearsal's leak check was blind to a secret that 64 KB of logs or more followed**, so to about the first half of them. It piped the logs into `grep -q`, which stops at the first match; `pipefail` then turned "found" into "not found". It now reads a file, and fails unless it finds a line that must be there. A proper search found no secret that had slipped through.
+  - The rehearsal also fails now when Caddy, the relay or PostgreSQL logged a crash. They survive most of them, so nobody would notice.
   - **A request sent one byte at a time held its connection for ever.** Caddy now ends it after 30 seconds. It also ends an answer that nobody reads after 30 seconds instead of 60, and a silent connection after 10.
   - The smoke test counted any failure as "TLS 1.2 is refused", even a lost connection. Only the server's own alert counts now.
   - The instance could read every SSM parameter in the AWS account, through an AWS-managed policy. An explicit deny leaves only its own.

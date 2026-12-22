@@ -82,6 +82,7 @@ It appears at once: the relay tells Bob's socket that something arrived, and his
 | Drill | After every row is deleted, the backup brings the data back (every table's row count and contents must match). A device revoked after the backup is still revoked after the restore |
 | Rotation | A new invite token and a redeploy recreate the relay: the old token gets 403, the new one passes the invite check |
 | Leak gate | No secret or bearer token in any container log, and no WebSocket ticket in Caddy's |
+| Crashes | Caddy, the relay and PostgreSQL logged no crash. They survive most of them, so nobody would notice otherwise |
 
 **B2. Two devices through Caddy.**
 
@@ -165,10 +166,11 @@ A control you have never seen fail is a control you cannot explain. Undo each ch
 | D3 | Add a column to a model in `api/models.py` without a migration | `.venv/bin/python -m pytest tests/test_migrations.py` | The schema-drift test diffs the migrations against the models |
 | D4 | Remove `dependencies=[Depends(registration_allowed)]` from the register route in `api/routers/devices.py` | `.venv/bin/python -m pytest tests/test_hardening.py tests/test_client_transport.py` | The invite and registration rate-limit tests fail |
 | D5 | Remove `internal: true` from the `db` network in `deploy/compose.yaml` | `./deploy/rehearse.sh down && ./deploy/rehearse.sh` | The isolation gate: the relay can now reach the internet |
+| D6 | Change `write_idle` to `write` in `deploy/Caddyfile` | `./deploy/rehearse.sh` | The crash check: Caddy 2.11.9 logs a panic for each WebSocket that outlives the limit. Every check of the smoke test still passes |
 
 ## Part E: say it in an interview
 
-- **"How do you know your logs don't leak secrets?"** A rehearsal gate searches every container log for every secret and for bearer-token patterns. It caught Caddy logging a custom header in plaintext; the fix is in the Caddyfile and the gate stops it coming back. (D1)
+- **"How do you know your logs don't leak secrets?"** A rehearsal gate searches every container log for every secret and for bearer-token patterns. It caught Caddy logging a custom header in plaintext; the fix is in the Caddyfile and the gate stops it coming back. A check can be blind, too: this one once missed secrets early in the logs, so it now first proves that it finds a line that must be there. (D1)
 - **"What happens if the app server is compromised?"** The relay has no route out, a read-only filesystem and no capabilities. Its database role cannot change the schema. The host's AWS role is unreachable from containers (IMDS hop limit 1). There is no plaintext or private key to steal; queued ciphertext and metadata are exposed. (C6, C7, threat model)
 - **"How do you deploy safely?"** Images are pinned by digest from a hash-locked build, scanned and signed. Migrations run as a separate privileged step after a fresh backup. Secrets are generated on the instance and never pass through CI or Terraform state. CI rehearses the whole stack on every push to main and every pull request.
 - **"Post-quantum?"** The edge negotiates X25519MLKEM768 by default with any OpenSSL 3.5+ client, and C10 shows it. The E2EE layer is not post-quantum yet; that is Phase 6.

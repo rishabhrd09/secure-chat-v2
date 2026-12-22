@@ -145,7 +145,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # Caddy with its local CA, smoke test, backup/restore drill, secret-leak gate.
+      # Caddy with its local CA, smoke test, backup/restore drill, search for leaks and crashes.
       - run: ./deploy/rehearse.sh
       - if: failure()
         run: docker compose -p secure-chat-rehearsal logs --no-color
