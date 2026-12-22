@@ -12,6 +12,7 @@
   - **A signed-in device got a fresh rate limit from every new address.** Devices are now counted by name. Failed sign-ins are counted by address, and an address with too many is refused before the database is asked. Frames on an open WebSocket count too.
   - **A WebSocket ticket sent in a URL stayed valid** after the refusal, although the URL may have been logged. It is used up now, and the relay no longer logs such URLs. (ADR-009)
   - One damaged row in the database made its recipient's whole inbox fail with a 500. It is skipped and logged now.
+  - An inbox page stops at 256 KiB now, not at 1 MiB, so that a slow connection can fetch it before the proxy's time limit. It also makes clients that never read their answer four times cheaper for the proxy.
   - The audit log on standard output reported a message or registration as accepted before the database had accepted it.
   - Refused input could appear in exception texts (`hide_input_in_errors`).
   - Production accepted `SECURE_CHAT_PURGE_INTERVAL_SECONDS=0`, which keeps undelivered messages forever.

@@ -53,8 +53,9 @@ class Settings:
     max_request_bytes: int = 256 * 1024
     inbox_page_size: int = 100
     # A page stops adding messages at about this many bytes of encoded content (but
-    # always holds one), so a full inbox is never one huge response.
-    inbox_page_bytes: int = 1024 * 1024
+    # always holds one). The proxy gives an answer 30 s, so 256 KiB needs 70 kbit/s: a
+    # phone with one bar can empty a full inbox. It also makes slow readers cheap.
+    inbox_page_bytes: int = 256 * 1024
     rate_limit_requests: int = 120
     rate_limit_window_seconds: int = 60
     # Registration is the only unauthenticated write, so it gets a tighter per-IP limit.
