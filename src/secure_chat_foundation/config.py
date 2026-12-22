@@ -25,8 +25,6 @@ LogFormat = Literal["json", "text"]
 
 # The invite token is a shared secret; 32 characters of base64/hex is >= 128 bits.
 MIN_INVITE_TOKEN_LENGTH = 32
-_TRUE = frozenset({"1", "true", "yes", "on"})
-_FALSE = frozenset({"0", "false", "no", "off"})
 
 
 class InsecureConfiguration(ValueError):
@@ -40,15 +38,11 @@ class Settings:
     port: int = 8000
     # repr=False: the URL can carry a database password.
     database_url: str = field(default="sqlite:///./secure_chat.db", repr=False)
-    # None follows the environment: migrate on startup in development, only check in production.
-    auto_migrate: bool | None = None
-    allowed_origins: tuple[str, ...] = ("http://localhost:8000",)
+    allowed_origins: tuple[str, ...] = ("http://localhost:8000", "http://127.0.0.1:8000")
     # When set, registration is invite-only and needs this shared secret.
     invite_token: str | None = field(default=None, repr=False)
     # Proxies whose X-Forwarded-For/-Proto headers are trusted (IPs or CIDRs, comma-separated).
     forwarded_allow_ips: str | None = None
-    # None follows the environment: OpenAPI docs on in development, off in production.
-    enable_docs: bool | None = None
     log_format: LogFormat = "text"
     log_level: str = "INFO"
     websocket_ticket_ttl_seconds: int = 60
@@ -72,7 +66,7 @@ class Settings:
     undelivered_ttl_days: int = 30
     # Content-free tombstones keep retries idempotent; they are deleted after this.
     tombstone_ttl_days: int = 90
-    # How often the relay runs the retention purge itself; 0 disables it.
+    # How often the relay runs the retention purge itself; 0 (development only) never does.
     purge_interval_seconds: int = 3600
 
     def __post_init__(self) -> None:
@@ -104,21 +98,9 @@ class Settings:
             raise ValueError("purge_interval_seconds must be 0 (off) or positive")
 
     @property
-    def migrate_on_startup(self) -> bool:
-        if self.auto_migrate is not None:
-            return self.auto_migrate
-        return self.environment != "production"
-
-    @property
-    def docs_enabled(self) -> bool:
-        if self.enable_docs is not None:
-            return self.enable_docs
-        return self.environment != "production"
-
-    @property
-    def safe_database_url(self) -> str:
-        """The database URL with any password masked, for logs and error messages."""
-        return make_url(self.database_url).render_as_string(hide_password=True)
+    def is_production(self) -> bool:
+        """Production serves no API docs, and never changes the database schema by itself."""
+        return self.environment == "production"
 
     def production_problems(self) -> list[str]:
         """Everything about these settings that is unsafe for an internet-facing relay."""
@@ -142,11 +124,15 @@ class Settings:
             problems.append(
                 f"SECURE_CHAT_INVITE_TOKEN is shorter than {MIN_INVITE_TOKEN_LENGTH} characters"
             )
+        if not self.purge_interval_seconds:
+            problems.append(
+                "SECURE_CHAT_PURGE_INTERVAL_SECONDS is 0, which keeps undelivered messages forever"
+            )
         problems.extend(_proxy_problems(self.forwarded_allow_ips))
         return problems
 
     def require_safe_for_environment(self) -> None:
-        if self.environment != "production":
+        if not self.is_production:
             return
         problems = self.production_problems()
         if problems:
@@ -192,17 +178,6 @@ def _proxy_problems(forwarded_allow_ips: str | None) -> list[str]:
     return problems
 
 
-def _optional_bool(value: str) -> bool | None:
-    if not value.strip():
-        return None
-    lowered = value.strip().lower()
-    if lowered in _TRUE:
-        return True
-    if lowered in _FALSE:
-        return False
-    raise ValueError(f"expected a boolean, got {value!r}")
-
-
 def _origins(value: str) -> tuple[str, ...]:
     return tuple(origin.strip() for origin in value.split(",") if origin.strip())
 
@@ -214,10 +189,8 @@ ENV_VARIABLES: dict[str, tuple[str, Callable[[str], object]]] = {
     "HOST": ("host", str),
     "PORT": ("port", int),
     "DATABASE_URL": ("database_url", str),
-    "AUTO_MIGRATE": ("auto_migrate", _optional_bool),
     "ALLOWED_ORIGINS": ("allowed_origins", _origins),
     "FORWARDED_ALLOW_IPS": ("forwarded_allow_ips", lambda value: value or None),
-    "ENABLE_DOCS": ("enable_docs", _optional_bool),
     "LOG_FORMAT": ("log_format", lambda value: value.strip().lower()),
     "LOG_LEVEL": ("log_level", lambda value: value.strip().upper()),
     "WS_TICKET_TTL": ("websocket_ticket_ttl_seconds", int),

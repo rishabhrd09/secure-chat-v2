@@ -66,7 +66,7 @@ def main(argv: list[str] | None = None) -> None:
                 else:
                     print(f"database schema upgraded from {before or 'empty'} to {after}")
                 return
-            initialise_database(engine, auto_migrate=settings.migrate_on_startup)
+            initialise_database(engine, auto_migrate=not settings.is_production)
         except SchemaOutdated as exc:
             raise SystemExit(f"error: {exc}") from exc
         factory = create_session_factory(engine)
