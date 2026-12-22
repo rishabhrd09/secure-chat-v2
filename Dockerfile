@@ -38,9 +38,12 @@ RUN apk upgrade --no-cache \
  && addgroup -S -g 10001 relay \
  && adduser -S -D -H -u 10001 -G relay -s /sbin/nologin relay
 COPY --from=build /opt/venv /opt/venv
+# Production is the default, so a container that is missing its settings refuses to start
+# instead of serving anyone who can reach it.
 ENV PATH=/opt/venv/bin:$PATH \
     PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
+    SECURE_CHAT_ENV=production \
     SECURE_CHAT_HOST=0.0.0.0 \
     SECURE_CHAT_PORT=8000 \
     SECURE_CHAT_LOG_FORMAT=json
