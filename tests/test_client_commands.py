@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import os
+import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 
 import pytest
 
@@ -222,6 +225,22 @@ def test_a_very_long_inbox_takes_several_syncs(make_device, command, monkeypatch
     monkeypatch.setattr(cli, "listen", lambda _relay, sync: sync())
     command(bob, "listen")
     assert "message 3" in capsys.readouterr().out
+
+
+def test_the_client_needs_none_of_the_relays_packages():
+    # An install without the "server" extra has only what the client imports.
+    code = "import sys, secure_chat_foundation.client.cli; print(*sys.modules)"
+    source = str(Path(cli.__file__).parents[2])
+    ran = subprocess.run(
+        [sys.executable, "-c", code],
+        env={**os.environ, "PYTHONPATH": source},
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    loaded = set(ran.stdout.split())
+    assert {"argon2", "cryptography", "httpx", "websockets"} <= loaded
+    assert not loaded & {"alembic", "fastapi", "psycopg", "pydantic", "sqlalchemy", "uvicorn"}
 
 
 # --- registration and passphrases ---------------------------------------------------------

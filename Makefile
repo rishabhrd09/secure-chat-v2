@@ -8,7 +8,7 @@ help: ## Show commands
 	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | awk 'BEGIN{FS=":.*?## "}{printf "  %-14s %s\n",$$1,$$2}'
 
 install: ## Install project with development tools
-	$(PY) -m pip install -e '.[dev,postgres]'
+	$(PY) -m pip install -e '.[dev]'
 
 run-api: ## Start the relay on loopback (development settings)
 	secure-chat-api
@@ -39,7 +39,7 @@ audit: ## Run source and dependency checks
 	pip-audit -r requirements/build.txt --disable-pip --require-hashes
 
 lock: ## Re-pin the container's dependencies with hashes (needs uv)
-	uv pip compile pyproject.toml --extra postgres --universal --python-version 3.12 --generate-hashes --no-header --quiet -o requirements/runtime.txt
+	uv pip compile pyproject.toml --extra server --universal --python-version 3.12 --generate-hashes --no-header --quiet -o requirements/runtime.txt
 	printf 'setuptools>=77\n' | uv pip compile - --universal --python-version 3.12 --generate-hashes --no-header --quiet -o requirements/build.txt
 
 demo: ## Run the complete in-process Alice/Bob demo
