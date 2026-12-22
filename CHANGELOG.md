@@ -88,6 +88,7 @@
 - `scripts/smoke_test.py` (end-to-end checks against a live relay: every endpoint, with its main error responses) and `deploy/rehearse.sh` (the production stack locally, with isolation, restore and leak gates).
 - CI: the tests on PostgreSQL, coverage, image and IaC scans, the rehearsal, Terraform and ShellCheck. A secret scan of every commit (gitleaks), which fails unless it read every commit git lists for it (none are read when git refuses the checkout). A complexity limit (mccabe, 10). A release workflow that scans, then signs, with SBOM and provenance. CodeQL. Dependabot with a cooldown. Every action is SHA-pinned.
 - CI lints the workflows with actionlint and zizmor (images pinned by digest).
+- `docs/SECURITY_REVIEW.md`: a full review of the code and the deployment on 2026-12-22, what it found, and what changed. The two planning documents of v1 (`PROJECT_SCOPE.md`, `IMPLEMENTATION_ROADMAP.md`) are gone; Git keeps them.
 - `docs/DEPLOYMENT.md`, `docs/HANDS_ON_LAB.md`, ADRs 012–014, deployment sections in the threat model and claims.
 - ADR-015: device tokens last until the device is revoked, and why that is safe for now.
 - **Emails when the server stops, a backup fails or the stack does not start** (`alert_email`, which replaces `budget_alert_email`), and commands to test them.
