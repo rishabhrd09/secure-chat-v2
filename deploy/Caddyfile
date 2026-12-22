@@ -18,13 +18,15 @@
 	servers {
 		# Our clients speak HTTP/1.1 and HTTP/2; no HTTP/3 listener to defend.
 		protocols h1 h2
-		# Without these, a client that sends or reads one byte at a time holds its
-		# connection for ever. The largest request needs 50 kbit/s to arrive in 30 s.
-		# A WebSocket is no longer a request, so it lives on.
+		# Without these, a client that sends one byte at a time holds its connection for
+		# ever. The largest request needs 50 kbit/s to arrive in 30 s. An answer may take
+		# longer, as long as it never stalls for 30 s. A WebSocket is no longer a request,
+		# so it lives on. Never set `write` here: in Caddy 2.11.9 every WebSocket that
+		# outlives it ends in a crash (issue 8151).
 		timeouts {
 			read_header 10s
 			read_body {$CADDY_REQUEST_TIMEOUT:30s}
-			write {$CADDY_REQUEST_TIMEOUT:30s}
+			write_idle {$CADDY_REQUEST_TIMEOUT:30s}
 			idle 60s
 		}
 	}

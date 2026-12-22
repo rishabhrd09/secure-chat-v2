@@ -30,7 +30,8 @@
 - Found by the full review of the **deployment** and fixed, each with a test or a rehearsal gate:
   - **Restoring a backup brought revoked devices back**, stolen tokens included. The restore now revokes them again before the relay starts. (ADR-010)
   - **A deploy could skip the backup before a migration without saying so**, when PostgreSQL was stopped or Docker returned an error. It now stops, unless the host has no database yet.
-  - **A request sent one byte at a time held its connection for ever**, and so did a client that never read the answer. Caddy ends both after 30 seconds, and silent connections after 10.
+  - **A request sent one byte at a time held its connection for ever.** Caddy now ends it after 30 seconds. It also ends an answer that nobody reads after 30 seconds instead of 60, and a silent connection after 10.
+  - The smoke test counted any failure as "TLS 1.2 is refused", even a lost connection. Only the server's own alert counts now.
   - The instance could read every SSM parameter in the AWS account, through an AWS-managed policy. An explicit deny leaves only its own.
   - `relay_image` accepted shell commands, and root runs the file it ends up in. Only image names pass now.
   - Caddy logged URL parameters, and a WebSocket ticket with them if a faulty client put it there.

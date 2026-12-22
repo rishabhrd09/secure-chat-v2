@@ -15,7 +15,8 @@ the 10 registrations a client IP may make per minute, and waits if it hits
 the limit. Exit status 0 means every check passed. It never prints secrets.
 
 With --request-timeout 30 it also waits to see that Caddy cuts off a request
-that never ends, and leaves an idle WebSocket alone (about 40 s more).
+that never ends and an answer that nobody reads, and leaves an idle WebSocket
+alone (about 40 s more).
 """
 
 from __future__ import annotations
@@ -85,18 +86,26 @@ class Checks:
 
 
 def tls_context() -> ssl.SSLContext:
-    cafile = os.environ.get("SSL_CERT_FILE")
-    return ssl.create_default_context(cafile=cafile) if cafile else ssl.create_default_context()
+    context = ssl.create_default_context(cafile=os.environ.get("SSL_CERT_FILE"))
+    context.minimum_version = ssl.TLSVersion.TLSv1_3
+    return context
 
 
-def tls_handshake(host: str, port: int, *, max_version: ssl.TLSVersion | None = None) -> str:
-    context = tls_context()
-    if max_version is not None:
-        context.maximum_version = max_version
+def tls_handshake(host: str, port: int, context: ssl.SSLContext) -> str:
     with socket.create_connection((host, port), timeout=10) as raw:
         with context.wrap_socket(raw, server_hostname=host) as tls:
             cipher = tls.cipher()
             return f"{tls.version()} {cipher[0] if cipher else ''}"
+
+
+def tls_1_2_refused(host: str, port: int) -> tuple[bool, str]:
+    """Pass only on the server's own alert; any other failure proves nothing."""
+    context = tls_context()
+    context.minimum_version = context.maximum_version = ssl.TLSVersion.TLSv1_2
+    try:
+        return False, tls_handshake(host, port, context)
+    except OSError as exc:
+        return "alert protocol version" in str(exc), str(exc)
 
 
 @contextlib.contextmanager
@@ -227,13 +236,8 @@ class Devices:
 
 def check_transport(checks: Checks, host: str, port: int) -> None:
     print("Transport")
-    checks.attempt("TLS 1.3 handshake", lambda: tls_handshake(host, port))
-    try:
-        tls_handshake(host, port, max_version=ssl.TLSVersion.TLSv1_2)
-        legacy_refused = False
-    except (ssl.SSLError, OSError):
-        legacy_refused = True
-    checks.check("TLS 1.2 is refused", legacy_refused)
+    checks.attempt("TLS 1.3 handshake", lambda: tls_handshake(host, port, tls_context()))
+    checks.check("TLS 1.2 is refused", *tls_1_2_refused(host, port))
     if port == 443:
         redirect = httpx.get(f"http://{host}/healthz", follow_redirects=False, timeout=15)
         checks.check(
@@ -583,36 +587,75 @@ def check_websocket_rules(checks: Checks, relay: Relay, devices: Devices) -> Non
         checks.check("a frame that is not JSON is closed", *closed_by_policy(websocket))
 
 
+@contextlib.contextmanager
+def raw_request(relay: Relay, line: str, header: str) -> Iterator[ssl.SSLSocket]:
+    """Send the start of a request by hand, then do as the caller likes."""
+    parts = urlsplit(relay.base)
+    host = parts.hostname or ""
+    with socket.socket() as raw:
+        # Small, or the kernel would read an answer that the caller leaves alone.
+        raw.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 2048)
+        raw.settimeout(10)
+        raw.connect((host, parts.port or 443))
+        with tls_context().wrap_socket(raw, server_hostname=host) as tls:
+            tls.sendall(f"{line} HTTP/1.1\r\nHost: {parts.netloc}\r\n{header}\r\n\r\n".encode())
+            yield tls
+
+
+def slow_sender_cut_off(relay: Relay, limit: float) -> tuple[bool, str]:
+    """Send one byte a second until the connection ends."""
+    with raw_request(relay, "POST /v1/messages", "Content-Length: 1000") as tls:
+        tls.settimeout(1)
+        started = time.monotonic()
+        while time.monotonic() - started < limit + 5:
+            try:
+                tls.sendall(b"x")
+                tls.recv(1024)
+            except TimeoutError:
+                continue  # no answer yet: one more byte
+            except OSError:
+                pass  # the connection was closed under us
+            waited = time.monotonic() - started
+            return waited > limit - 1, f"after {waited:.0f} s"
+    return False, f"still open after {limit + 5:.0f} s"
+
+
+def answer_cut_short(tls: ssl.SSLSocket, size: int) -> tuple[bool, str]:
+    """Read what is left of a good answer that has been lying around unread."""
+    received = b""
+    with contextlib.suppress(OSError):
+        while chunk := tls.recv(65536):
+            received += chunk
+    good = received.startswith(b"HTTP/1.1 200")
+    return good and len(received) < size, f"{len(received):,} of {size:,} bytes arrived"
+
+
 def check_time_limits(checks: Checks, relay: Relay, devices: Devices, limit: float) -> None:
-    """A request that arrives byte by byte is cut off; a WebSocket may be silent for longer."""
-    host, port = urlsplit(relay.base).hostname or "", urlsplit(relay.base).port or 443
-    head = f"POST /v1/messages HTTP/1.1\r\nHost: {host}\r\nContent-Length: 1000\r\n\r\n"
-
-    def cut_off() -> tuple[bool, str]:
-        with socket.create_connection((host, port), timeout=10) as raw:
-            with tls_context().wrap_socket(raw, server_hostname=host) as tls:
-                tls.sendall(head.encode())
-                tls.settimeout(1)
-                started = time.monotonic()
-                while time.monotonic() - started < limit + 5:
-                    try:
-                        tls.sendall(b"x")
-                        tls.recv(1024)
-                    except TimeoutError:
-                        continue  # no answer yet: one more byte
-                    except OSError:
-                        pass  # the connection was closed under us
-                    waited = time.monotonic() - started
-                    return waited > limit - 1, f"after {waited:.0f} s"
-        return False, f"still open after {limit + 5:.0f} s"
-
+    """Slow senders and readers are cut off, but a WebSocket may be silent for longer."""
     print("Time limits")
-    with relay.open_socket(devices.bob.bearer_token) as websocket:
+    token, inbox = devices.bob.bearer_token, "/v1/messages/inbox"
+    with quiet():
+        for _ in range(2):  # 240 KB, far more than the network holds for a slow reader
+            cli.send_message(
+                devices.alice,
+                devices.alice_store,
+                devices.bob.identity.device_id,
+                "x" * 90_000,
+                http=relay.http,
+            )
+    size = len(relay.http.get(f"{relay.base}{inbox}", headers=bearer(token)).content)
+    with (
+        raw_request(relay, f"GET {inbox}", f"Authorization: Bearer {token}") as unread,
+        relay.open_socket(token) as websocket,
+    ):
         websocket.recv(timeout=10)
-        checks.check(f"a request that never ends is cut off after {limit:.0f} s", *cut_off())
+        cut_off = slow_sender_cut_off(relay, limit)
+        checks.check(f"a request that never ends is cut off after {limit:.0f} s", *cut_off)
         websocket.send(json.dumps({"type": "ping"}))
         answer = json.loads(websocket.recv(timeout=10))
         checks.check("a WebSocket outlives that limit", answer == {"type": "pong"})
+        time.sleep(1)
+        checks.check("an answer that nobody reads is cut off, too", *answer_cut_short(unread, size))
 
 
 def check_revocation(checks: Checks, relay: Relay, devices: Devices) -> None:
