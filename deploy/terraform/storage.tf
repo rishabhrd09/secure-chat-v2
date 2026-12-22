@@ -97,6 +97,18 @@ resource "aws_s3_bucket_lifecycle_configuration" "relay" {
     }
   }
 
+  # An upload that breaks off leaves parts that are billed but not listed.
+  rule {
+    id     = "abort-unfinished-uploads"
+    status = "Enabled"
+
+    filter {}
+
+    abort_incomplete_multipart_upload {
+      days_after_initiation = 7
+    }
+  }
+
   depends_on = [aws_s3_bucket_versioning.relay]
 }
 

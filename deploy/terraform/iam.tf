@@ -20,9 +20,8 @@ resource "aws_iam_role" "relay" {
   assume_role_policy = data.aws_iam_policy_document.assume_ec2.json
 }
 
-# Session Manager and Run Command (no SSH). This AWS-managed policy also allows
-# reading any SSM parameter in the account; use a dedicated AWS account for the
-# relay (docs/DEPLOYMENT.md) so that "any" means only this stack's parameters.
+# Session Manager and Run Command (no SSH). This AWS-managed policy also allows reading
+# every SSM parameter in the account; NoOtherParameters below takes that away again.
 resource "aws_iam_role_policy_attachment" "ssm_core" {
   role       = aws_iam_role.relay.name
   policy_arn = "arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore"
@@ -89,6 +88,16 @@ data "aws_iam_policy_document" "relay" {
     sid     = "StackSecrets"
     actions = ["ssm:GetParameter", "ssm:PutParameter"]
     resources = [
+      "arn:aws:ssm:${var.region}:${data.aws_caller_identity.current.account_id}:parameter${local.ssm_prefix}/*",
+    ]
+  }
+
+  # A deny wins over every allow, also over the one in the AWS-managed policy above.
+  statement {
+    sid     = "NoOtherParameters"
+    effect  = "Deny"
+    actions = ["ssm:GetParameter", "ssm:GetParameters", "ssm:GetParametersByPath", "ssm:GetParameterHistory"]
+    not_resources = [
       "arn:aws:ssm:${var.region}:${data.aws_caller_identity.current.account_id}:parameter${local.ssm_prefix}/*",
     ]
   }
