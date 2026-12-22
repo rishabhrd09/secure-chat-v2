@@ -2,7 +2,8 @@
 # Rehearse the production deployment on this machine (Docker or Colima):
 # build the image, generate throwaway secrets, start the production stack with
 # Caddy's local CA, run the smoke test, then the isolation checks, a
-# backup-and-restore drill, an invite-token rotation and the log leak gate.
+# backup-and-restore drill (a revoked device must stay revoked), an
+# invite-token rotation and the log leak gate.
 #
 #   deploy/rehearse.sh          everything above
 #   deploy/rehearse.sh down     stop the rehearsal and delete its data
@@ -55,17 +56,57 @@ FROM pg_tables WHERE schemaname = 'public' ORDER BY tablename
 SQL
 }
 
-# The status of an empty registration through Caddy with this invite token: 403
-# means the token was refused, 422 that it passed and only the body failed. The
-# token goes in a header file, never on a command line.
-registration_status() {
-  local status
-  (umask 077 && printf 'X-Invite-Token: %s\n' "$1" >"$work/invite.header")
+# The status of a request through Caddy that carries this secret header. The header goes
+# in a file, never on a command line.
+status_with() {
+  local header=$1 status
+  shift
+  (umask 077 && printf '%s\n' "$header" >"$work/secret.header")
   status=$(curl -s -o /dev/null -w '%{http_code}' --cacert "$work/caddy-root.crt" \
-    -H @"$work/invite.header" -H 'content-type: application/json' -d '{}' \
-    https://localhost:8443/v1/devices/register)
-  rm -f "$work/invite.header"
+    -H @"$work/secret.header" "$@")
+  rm -f "$work/secret.header"
   printf '%s' "$status"
+}
+
+# An empty registration with this invite token: 403 means the token was refused, 422 that
+# it passed and only the body failed.
+registration_status() {
+  status_with "X-Invite-Token: $1" -H 'content-type: application/json' -d '{}' \
+    https://localhost:8443/v1/devices/register
+}
+
+# 200 while the device with this token is active, 401 once it is revoked.
+inbox_status() {
+  status_with "Authorization: Bearer $1" https://localhost:8443/v1/messages/inbox
+}
+
+# Register a device from inside the relay container, and print its token (captured below,
+# never shown).
+register_device() {
+  compose exec -T relay python - "$1" <<'PY'
+import sys
+from pathlib import Path
+
+import httpx
+
+from secure_chat_foundation.crypto.identity import IdentityKeyPair
+
+answer = httpx.post(
+    "http://127.0.0.1:8000/v1/devices/register",
+    json=IdentityKeyPair.generate(sys.argv[1]).public_bundle().as_dict(),
+    headers={"X-Invite-Token": Path("/run/secrets/invite_token").read_text().strip()},
+)
+print(answer.raise_for_status().json()["bearer_token"])
+PY
+}
+
+# Fail unless the status is the expected one.
+expect() {
+  local what=$1 status=$2 expected=$3
+  if [ "$status" != "$expected" ]; then
+    echo "FAIL: $what got $status, not $expected" >&2
+    return 1
+  fi
 }
 
 main() {
@@ -136,6 +177,9 @@ EOF
   echo "the relay's database role cannot create, drop or truncate tables, or rewrite the audit log"
 
   echo "==> backup and restore drill"
+  local laptop stolen
+  laptop=drill-$(date +%s) # new on every run, because the relay never gives out a name twice
+  stolen=$(register_device "$laptop")
   "$here/bin/secure-chat-backup"
   local before after
   before=$(table_fingerprints)
@@ -151,6 +195,14 @@ EOF
   echo "restore drill passed: after deleting every row, each table matches the backup"
   printf '%s\n' "$after" | awk -F '|' '{ printf "  %-18s %s rows\n", $1, $2 }'
 
+  # The backup is from before the laptop was stolen, so it says that the device is fine.
+  expect "the stolen device's token" "$(inbox_status "$stolen")" 200
+  "$here/bin/secure-chat-admin" revoke-device "$laptop" --reason lost
+  expect "the revoked token" "$(inbox_status "$stolen")" 401
+  "$here/bin/secure-chat-restore"
+  expect "after the restore, the revoked token" "$(inbox_status "$stolen")" 401
+  echo "a device revoked after the backup is still revoked after the restore (401)"
+
   echo "==> an invited registration that fails at the proxy (relay stopped)"
   # Error paths log differently from successful requests: make one happen, so the
   # leak gate below also covers Caddy's error log.
@@ -159,23 +211,16 @@ EOF
   compose_up relay
 
   echo "==> invite token rotation (the runbook: a new secret, then a redeploy)"
-  local old_invite status
+  local old_invite
   old_invite=$(cat "$work/secrets/invite_token")
   openssl rand -hex 32 | tr -d '\n' >"$work/secrets/.invite_token.new"
   chmod 0644 "$work/secrets/.invite_token.new"
   mv -f "$work/secrets/.invite_token.new" "$work/secrets/invite_token"
   SECRETS_SHA256=$(secrets_sha256)
   compose_up relay
-  status=$(registration_status "$old_invite")
-  if [ "$status" != 403 ]; then
-    echo "FAIL: after the rotation the old invite token got $status, not 403" >&2
-    return 1
-  fi
-  status=$(registration_status "$(cat "$work/secrets/invite_token")")
-  if [ "$status" != 422 ]; then
-    echo "FAIL: after the rotation the new invite token got $status, not 422" >&2
-    return 1
-  fi
+  expect "after the rotation, the old invite token" "$(registration_status "$old_invite")" 403
+  expect "after the rotation, the new invite token" \
+    "$(registration_status "$(cat "$work/secrets/invite_token")")" 422
   echo "the relay was recreated: the old invite token is refused (403), the new one passes (422 for the empty body)"
 
   echo "==> no secret appears in any container log"
@@ -191,7 +236,8 @@ EOF
     echo "LEAK: the rotated-out invite token appears in the logs" >&2
     leaked=1
   fi
-  if printf '%s' "$logs" | grep -qE 'Bearer [A-Za-z0-9_-]{20,}'; then
+  if printf '%s' "$logs" | grep -qF "$stolen" ||
+    printf '%s' "$logs" | grep -qE 'Bearer [A-Za-z0-9_-]{20,}'; then
     echo "LEAK: a bearer token appears in the logs" >&2
     leaked=1
   fi
