@@ -250,7 +250,7 @@ On the host:
 sudo secure-chat-admin revoke-device bob-laptop --reason lost
 ```
 
-The token stops working immediately, queued ciphertext for that device is purged, and the device ID can never be registered again.
+The token stops working immediately, messages queued to and from that device are purged, and the device ID can never be registered again.
 
 ### Backups and restore
 
@@ -324,6 +324,8 @@ The SSM parameters were created by the instance, not by Terraform, so `destroy` 
 | The relay exits with `refusing to start in production` | An unsafe setting; the message lists each one | `docker compose logs relay` |
 | The relay exits with `SchemaOutdated` | Migrations did not run | `docker compose logs migrate` |
 | Registration returns 403 | Missing or wrong invite token | `echo ${#SECURE_CHAT_INVITE_TOKEN}` (64), run the invite token command again |
+| Registration returns 507, `this relay has no room for another device` | 50 devices are active, the limit | List them with `SELECT id, created_at FROM devices WHERE NOT revoked;` (how to open `psql`: see [Rotating the database passwords](#rotating-the-database-passwords)) and [revoke](#revoke-a-lost-device) those nobody uses, or set `SECURE_CHAT_MAX_ACTIVE_DEVICES` for the relay in `deploy/compose.yaml` and deploy |
+| `send` reports 507, `too many of your messages are still waiting for delivery` | 200 of this sender's messages have not been fetched yet | Nothing is lost: the client keeps the message and tries again. The recipients have to run `sync` |
 | `start-session` fails | Session Manager plugin missing, or the instance is not registered yet | `brew install --cask session-manager-plugin`; wait a minute after launch |
 | Image pull `denied` | Private GHCR package, or the digest is not in the ECR repository | Make the package public, or push to the Terraform-created ECR repository |
 

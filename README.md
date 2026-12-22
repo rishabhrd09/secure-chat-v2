@@ -28,7 +28,7 @@ An end-to-end-encrypted messaging relay and client in Python, built and secured 
 | One malformed envelope from any device blocked the recipient's inbox forever | Bad messages are quarantined without content and acked as rejected; the real messages arrive; peers with changed keys are held for verification | `tests/test_poison_messages.py`, [ADR-007](docs/adr/007-quarantine-poison-messages.md) |
 | Private keys, token and chain keys stored as plaintext JSON | State sealed with AES-256-GCM under an Argon2id-derived key; the header is authenticated; plaintext files are refused | `tests/test_state_encryption.py`, [ADR-008](docs/adr/008-encrypt-local-state-at-rest.md) |
 | WebSocket ticket in the URL query string (leaks into logs) | Ticket only accepted in the first frame, with an auth timeout | `tests/test_websocket.py`, [ADR-009](docs/adr/009-websocket-ticket-in-first-frame.md) |
-| The relay kept every ciphertext forever | Content is purged on ack, and undelivered ciphertext expires; retries stay idempotent through an envelope digest | `tests/test_retention.py`, [ADR-006](docs/adr/006-purge-ciphertext-after-delivery.md) |
+| The relay kept every ciphertext forever | Content is purged on ack, and undelivered ciphertext expires; a sender's queue is limited; retries stay idempotent through an envelope digest | `tests/test_retention.py`, [ADR-006](docs/adr/006-purge-ciphertext-after-delivery.md) |
 | A `revoked` flag nothing could set | Self and operator revocation; peers see 410 and refuse the device; the device ID is reserved | `tests/test_revocation.py`, [ADR-010](docs/adr/010-device-revocation.md) |
 
 ## Architecture
@@ -185,7 +185,9 @@ The client validates Bob's SAN, both sides require certificates from the private
 - idempotency, conflicting counters rejected;
 - ciphertext purged on ack, and retries idempotent after the purge;
 - validated rejection dispositions;
-- TTL purge;
+- TTL purge, in batches that never load a message;
+- limits on undelivered messages, active devices, requests per device and failed sign-ins;
+- one damaged row does not block an inbox;
 - v1-schema guard.
 
 **Client**
@@ -208,15 +210,15 @@ The client validates Bob's SAN, both sides require certificates from the private
 - passphrase policy.
 
 **WebSocket**
-- a ticket in the URL is refused;
+- a ticket in the URL is refused, used up and never logged;
 - first-frame auth;
 - single-use tickets and Origin checks;
 - auth timeout and malformed frames.
 
 **Revocation**
-- self and operator revocation;
+- self and operator revocation, which holds even if the clean-up fails;
 - 410 for peers;
-- queued ciphertext purged;
+- messages queued to and from the device purged;
 - the ID cannot be reclaimed;
 - client handling of revoked peers.
 

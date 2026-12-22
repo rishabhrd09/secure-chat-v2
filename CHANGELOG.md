@@ -6,6 +6,15 @@
 - **The relay could not serve from a container:** `secure-chat-api` was hard-wired to 127.0.0.1:8000. Host and port are now settings, and uvicorn trusts `X-Forwarded-For` only from configured proxies, so rate limits key on the real client IP.
 - **Caddy logged the invite token** (custom headers are not redacted by default). Found by the rehearsal's leak gate; the access log now drops the header.
 - Rate-limit windows were never forgotten; a client could hold unlimited WebSockets; a recipient that stopped reading could stall senders.
+- Found by the full review of the **relay** and fixed, each with a regression test:
+  - **One registered device could fill the disk**, because nothing limited how much it could queue. A sender can now have 200 undelivered messages and a relay 50 active devices (`SECURE_CHAT_MAX_UNDELIVERED_PER_SENDER`, `SECURE_CHAT_MAX_ACTIVE_DEVICES`). Beyond that the relay answers 507, and the client keeps the message. (ADR-006)
+  - **Revoking a device with a large queue could stop the relay and leave the stolen token alive.** The whole queue was loaded into memory before the revocation was saved. The device is now cut off first; then the messages queued to and from it are purged in batches. (ADR-010)
+  - **A signed-in device got a fresh rate limit from every new address.** Devices are now counted by name. Failed sign-ins are counted by address, and an address with too many is refused before the database is asked. Frames on an open WebSocket count too.
+  - **A WebSocket ticket sent in a URL stayed valid** after the refusal, although the URL may have been logged. It is used up now, and the relay no longer logs such URLs. (ADR-009)
+  - One damaged row in the database made its recipient's whole inbox fail with a 500. It is skipped and logged now.
+  - The audit log on standard output reported a message or registration as accepted before the database had accepted it.
+  - Refused input could appear in exception texts (`hide_input_in_errors`).
+  - Production accepted `SECURE_CHAT_PURGE_INTERVAL_SECONDS=0`, which keeps undelivered messages forever.
 - Found by a second independent review (code quality and design) and fixed, each with a test that fails on the old code:
   - **A ticket issued before revocation still opened a WebSocket.** The relay now checks the database when a ticket is used (operator revocations happen in another process) and forgets a device's tickets when it revokes itself.
   - **Envelope fields had no format or length checks**, and on PostgreSQL an oversized message ID crashed the request with a 500. IDs must be canonical UUIDs, device IDs are bounded, the version must be 1, keys, nonces and signatures must decode to their exact sizes, and any value the database still rejects is a 422.
@@ -78,6 +87,7 @@
 - **The audit log is append-only** (migration 0002): a trigger refuses `UPDATE` and `DELETE` on `audit_events` for every role, and the rehearsal checks that the relay's role cannot rewrite it. Message and audit IDs are 64-bit on PostgreSQL, matching the API; they were 32-bit and would have run out at about 2.1 billion.
 - **The relay is split into routers** (`api/routers/`: health, devices, messages, notifications); `create_app` only assembles the app. The database session is a FastAPI dependency, opened only for routes that use it and closed in a worker thread, and the edge middleware is pure ASGI. A test shows a slow rollback on close does not stall other requests.
 - Each setting's default is written once, on `Settings`; `ENV_VARIABLES` maps the `SECURE_CHAT_*` variables to settings. Before, `from_env` repeated every default, so changing one on `Settings` would not have reached a relay configured from the environment.
+- `SECURE_CHAT_ENABLE_DOCS` and `SECURE_CHAT_AUTO_MIGRATE` are gone: the environment already decides both. Development serves the API docs and migrates on startup; production does neither. Development also accepts WebSockets from `http://127.0.0.1:8000`.
 - **Bundle lookups need a device token** (only members can read the key directory).
 - The client refuses to send credentials over plain HTTP except to localhost, and asks for the invite token when the relay requires one.
 - Constraint names follow a naming convention, so migrations can refer to them on every database.
