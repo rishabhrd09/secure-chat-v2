@@ -14,12 +14,15 @@ from sqlalchemy import event, select, text
 from sqlalchemy.exc import IntegrityError, OperationalError
 from starlette.websockets import WebSocketDisconnect
 
+from secure_chat_foundation.api import app as relay_app
 from secure_chat_foundation.api import rate_limit
 from secure_chat_foundation.api import websockets as relay_sockets
 from secure_chat_foundation.api.app import create_app, uvicorn_options
 from secure_chat_foundation.api.db import create_database_engine, migrate
-from secure_chat_foundation.api.logs import JsonFormatter
+from secure_chat_foundation.api.logs import REQUEST_ID, JsonFormatter, logging_config
+from secure_chat_foundation.api.middleware import BodySizeLimit, EdgeMiddleware
 from secure_chat_foundation.api.models import AuditEvent, EncryptedMessage, utc_now
+from secure_chat_foundation.api.retention import PurgeResult
 from secure_chat_foundation.api.routers import health
 from secure_chat_foundation.api.websockets import ConnectionManager
 from secure_chat_foundation.config import Settings
@@ -194,6 +197,35 @@ def test_access_and_audit_logs_are_json_and_hold_no_secrets(make_settings, caplo
     assert audit[0]["device_id"] == "alice-device"
 
 
+def _log_line(log_format: str, record: logging.LogRecord) -> str | None:
+    """A record the way the running relay would write it, or None if it is filtered out."""
+    config = logging_config(log_format=log_format, level="INFO")
+    handler = config["handlers"]["stdout"]
+    filters = [config["filters"][name]["()"]() for name in handler["filters"]]
+    if not all(item.filter(record) for item in filters):
+        return None
+    return config["formatters"][handler["formatter"]]["()"]().format(record)
+
+
+def test_both_log_formats_carry_the_request_id():
+    token = REQUEST_ID.set("caddy-0f3a")
+    try:
+        lines = []
+        for log_format in ("json", "text"):
+            record = logging.makeLogRecord({"msg": "request", "status": 200})
+            lines.append(_log_line(log_format, record))
+    finally:
+        REQUEST_ID.reset(token)
+    assert json.loads(lines[0])["request_id"] == "caddy-0f3a"
+    assert lines[1].endswith("request request_id=caddy-0f3a status=200")
+
+
+def test_uvicorns_line_with_a_socket_url_is_dropped():
+    args = ("203.0.113.7:0", "/v1/ws?ticket=secret")
+    record = logging.makeLogRecord({"msg": '%s - "WebSocket %s" 403', "args": args})
+    assert _log_line("json", record) is None
+
+
 def test_oversized_bodies_are_refused_with_or_without_content_length(make_settings):
     with TestClient(create_app(make_settings(max_request_bytes=1024))) as client:
         declared = client.post(
@@ -214,6 +246,56 @@ def test_oversized_bodies_are_refused_with_or_without_content_length(make_settin
     assert declared.status_code == 413
     assert chunked.status_code == 413
     assert (malformed.status_code, malformed.json()) == (400, {"detail": "invalid Content-Length"})
+
+
+HTTP = {"type": "http", "method": "POST", "path": "/v1/messages", "headers": []}
+
+
+def _run_asgi(app, incoming: list[dict]) -> list[dict]:
+    """Run an ASGI app on these events, and return what it sent."""
+    sent: list[dict] = []
+
+    async def receive() -> dict:
+        return incoming.pop(0)
+
+    async def send(message: dict) -> None:
+        sent.append(message)
+
+    asyncio.run(app(HTTP, receive, send))
+    return sent
+
+
+def test_after_the_body_limit_nothing_more_is_read_and_the_apps_answer_is_dropped():
+    seen: list[str] = []
+
+    async def stubborn(_scope, receive, send):
+        for _ in range(3):
+            seen.append((await receive())["type"])
+        await send({"type": "http.response.start", "status": 200, "headers": []})
+        await send({"type": "http.response.body", "body": b"accepted"})
+
+    chunk = {"type": "http.request", "body": b"x" * 6, "more_body": True}
+    sent = _run_asgi(BodySizeLimit(stubborn, max_bytes=10), [chunk, chunk])
+    assert seen == ["http.request", "http.disconnect", "http.disconnect"]
+    assert [message.get("status") for message in sent] == [413, None]
+    assert b"accepted" not in sent[1]["body"]
+
+
+def test_a_client_that_leaves_during_its_upload_is_not_an_oversized_body():
+    async def reads_once(_scope, receive, _send):
+        assert (await receive())["type"] == "http.disconnect"
+
+    assert _run_asgi(BodySizeLimit(reads_once, max_bytes=10), [{"type": "http.disconnect"}]) == []
+
+
+def test_an_error_after_the_answer_has_started_ends_the_connection():
+    # A second answer would corrupt the first; only the server can cut the connection.
+    async def breaks_midway(_scope, _receive, send):
+        await send({"type": "http.response.start", "status": 200, "headers": []})
+        raise RuntimeError("the database went away")
+
+    with pytest.raises(RuntimeError, match="went away"):
+        _run_asgi(EdgeMiddleware(breaks_midway), [])
 
 
 def test_uvicorn_runs_with_hardened_options():
@@ -306,10 +388,36 @@ def test_the_relay_purges_expired_ciphertext_on_its_own(make_settings):
     assert disposition == "expired"
 
 
-def test_a_hint_to_a_vanished_socket_does_not_fail_the_send():
+def test_a_failed_purge_is_logged_and_tried_again(make_settings, monkeypatch, caplog):
+    attempts: list[int] = []
+
+    def purge_once(*_args) -> PurgeResult:
+        attempts.append(1)
+        if len(attempts) == 1:
+            raise OperationalError("DELETE", {}, Exception("the database went away"))
+        return PurgeResult(revoked_undelivered=0, expired_undelivered=3, deleted_tombstones=0)
+
+    monkeypatch.setattr(relay_app, "_purge_once", purge_once)
+    caplog.set_level(logging.INFO, logger="secure_chat_foundation")
+    with TestClient(create_app(make_settings(purge_interval_seconds=1))):
+        deadline = time.monotonic() + 5
+        while "retention purge finished" not in caplog.text and time.monotonic() < deadline:
+            time.sleep(0.05)
+    outcomes = [record for record in caplog.records if "retention purge" in record.message]
+    assert [record.message for record in outcomes] == [
+        "retention purge failed",
+        "retention purge finished",
+    ]
+    assert outcomes[1].__dict__["expired_undelivered"] == 3
+
+
+def test_a_vanished_socket_fails_neither_the_send_nor_the_revocation():
     class VanishedSocket:
         async def send_json(self, payload):
             raise WebSocketDisconnect(code=1006)
+
+        async def close(self, code, reason):
+            raise RuntimeError("the socket is already closed")
 
     async def scenario() -> None:
         manager = ConnectionManager()
@@ -317,6 +425,7 @@ def test_a_hint_to_a_vanished_socket_does_not_fail_the_send():
         assert await manager.register("bob-device", socket)  # type: ignore[arg-type]
         await manager.notify("bob-device", {"type": "message_available", "message_id": 1})
         assert await manager.register("bob-device", socket)  # the stale entry was dropped
+        await manager.close_device("bob-device", reason="device revoked")
 
     asyncio.run(scenario())
 

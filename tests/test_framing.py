@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import socket
+import struct
 
 import pytest
 
@@ -19,3 +20,11 @@ def test_oversized_frame_is_rejected():
     with first, second:
         with pytest.raises(FramingError):
             send_frame(first, "x" * (64 * 1024 + 1))
+
+
+def test_a_peer_that_announces_too_much_is_refused_before_anything_is_read():
+    first, second = socket.socketpair()
+    with first, second:
+        first.sendall(struct.pack("!I", 64 * 1024 + 1))
+        with pytest.raises(FramingError, match="oversized frame: 65537 bytes"):
+            recv_frame(second)
