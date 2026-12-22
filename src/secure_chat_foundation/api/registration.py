@@ -33,6 +33,12 @@ def register_new_device(
             token_hash=digest,
         )
     )
+    try:
+        session.flush()
+    except IntegrityError as exc:
+        # Two registrations raced for the same ID; the loser gets the usual answer.
+        session.rollback()
+        raise HTTPException(status_code=409, detail="device_id is already registered") from exc
     record_audit(
         session,
         event_type="device_registered",
@@ -40,10 +46,5 @@ def register_new_device(
         actor_device_id=bundle.device_id,
         resource_id=bundle.device_id,
     )
-    try:
-        session.commit()
-    except IntegrityError as exc:
-        # Two registrations raced for the same ID; the loser gets the usual answer.
-        session.rollback()
-        raise HTTPException(status_code=409, detail="device_id is already registered") from exc
+    session.commit()
     return token

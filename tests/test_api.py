@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 import uuid
 from dataclasses import dataclass
 
@@ -7,10 +8,13 @@ import pytest
 from fastapi.testclient import TestClient
 
 from secure_chat_foundation.api.app import create_app
+from secure_chat_foundation.api.logs import JsonFormatter
+from secure_chat_foundation.api.models import EncryptedMessage
+from secure_chat_foundation.api.schemas import MessageCreateRequest
 from secure_chat_foundation.crypto.identity import IdentityKeyPair
 from secure_chat_foundation.crypto.session import EncryptedEnvelope, SessionState
 
-from relay_helpers import auth, register
+from relay_helpers import auth, bundle, register
 
 
 @pytest.fixture
@@ -115,6 +119,68 @@ def test_conflicting_message_number_is_rejected(client: TestClient):
     assert response.status_code == 409
 
 
+def test_a_refused_message_is_not_logged_as_queued(client: TestClient, conversation, caplog):
+    caplog.set_level(logging.INFO, logger="secure_chat_foundation.audit")
+    first = conversation.envelope.as_dict()
+    client.post("/v1/messages", headers=conversation.alice, json=first)
+    conflict = {**first, "client_message_id": str(uuid.uuid4())}
+    refused = client.post("/v1/messages", headers=conversation.alice, json=conflict)
+    assert refused.status_code == 409
+    queued = [record.__dict__ for record in caplog.records if record.event == "message_queued"]
+    assert [entry["resource_id"] for entry in queued] == [first["client_message_id"]]
+
+
+def test_messages_need_a_recipient_who_exists_and_is_someone_else(client, conversation):
+    envelope = conversation.envelope.as_dict()
+    del envelope["session_init"]
+    for recipient, status in (("nobody-device", 404), ("alice-device", 422)):
+        body = {**envelope, "recipient_device_id": recipient}
+        response = client.post("/v1/messages", headers=conversation.alice, json=body)
+        assert response.status_code == status, response.text
+    unknown = client.get("/v1/devices/nobody-device/bundle", headers=conversation.alice)
+    assert unknown.status_code == 404
+
+
+def test_one_damaged_row_does_not_block_the_inbox(client: TestClient, pair, caplog):
+    # Only a damaged database gets here. It used to be a 500 for every fetch, with the
+    # stored value in the log.
+    alice, bob, alice_token, bob_token = pair
+    damaged, good = (
+        client.post("/v1/messages", headers=auth(alice_token), json=_envelope(alice, bob)).json()
+        for _ in range(2)
+    )
+    with client.app.state.session_factory() as session:
+        row = session.get(EncryptedMessage, damaged["message_id"])
+        row.nonce_b64 = "DAMAGED"
+        session.commit()
+    inbox = client.get("/v1/messages/inbox", headers=auth(bob_token)).json()
+    assert [message["message_id"] for message in inbox["messages"]] == [good["message_id"]]
+    [entry] = [r for r in caplog.records if r.__dict__.get("event") == "message_damaged"]
+    assert "DAMAGED" not in JsonFormatter().format(entry)
+
+
+def test_a_nul_byte_in_a_name_is_not_a_server_error(client: TestClient, pair):
+    # PostgreSQL refuses such text; SQLite just finds nobody by that name.
+    _, _, alice_token, _ = pair
+    engine = client.app.state.session_factory.kw["bind"]
+    response = client.get("/v1/devices/bob%00device/bundle", headers=auth(alice_token))
+    assert response.status_code == (422 if engine.dialect.name == "postgresql" else 404)
+
+
+def test_validation_errors_do_not_quote_what_was_sent():
+    with pytest.raises(ValueError, match="nonce_b64") as invalid:
+        MessageCreateRequest.model_validate({"nonce_b64": "PRIVATE"})
+    assert "PRIVATE" not in str(invalid.value)
+
+
+def test_two_registrations_racing_for_one_name_have_one_winner(client: TestClient, monkeypatch):
+    # Both pass the "is it taken" check; the database decides.
+    register(client, IdentityKeyPair.generate("alice-device"))
+    monkeypatch.setattr("sqlalchemy.orm.Session.get", lambda *_args, **_kwargs: None)
+    late = client.post("/v1/devices/register", json=bundle("alice-device"))
+    assert (late.status_code, late.json()) == (409, {"detail": "device_id is already registered"})
+
+
 def _envelope(sender: IdentityKeyPair, recipient: IdentityKeyPair) -> dict:
     return SessionState.initiate(sender, recipient.public_bundle()).encrypt(b"hi").as_dict()
 
@@ -136,6 +202,10 @@ def pair(client: TestClient):
         ("version", 99),
         ("sender_device_id", "a" * 500),
         ("recipient_device_id", "b" * 500),
+        ("nonce_b64", "not base64"),
+        ("nonce_b64", "AAAA"),
+        ("ciphertext_b64", "not base64"),
+        ("ciphertext_b64", "AAAA"),
     ],
     ids=[
         "huge-message-id",
@@ -145,6 +215,10 @@ def pair(client: TestClient):
         "unknown-version",
         "huge-sender",
         "huge-recipient",
+        "nonce-not-base64",
+        "nonce-too-short",
+        "ciphertext-not-base64",
+        "ciphertext-without-tag",
     ],
 )
 def test_envelope_fields_are_validated_before_storage(client: TestClient, pair, field, value):

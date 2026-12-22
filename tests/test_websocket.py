@@ -6,12 +6,21 @@ logs, access logs and browser history.
 
 from __future__ import annotations
 
-from contextlib import ExitStack
+import os
+import socket
+import subprocess
+import sys
+import time
+from contextlib import ExitStack, suppress
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
+from websockets.exceptions import ConnectionClosed, InvalidStatus
+from websockets.sync.client import connect
 
+from secure_chat_foundation.api import tickets
 from secure_chat_foundation.api.app import create_app
 from secure_chat_foundation.api.websockets import MAX_SOCKETS_PER_DEVICE
 from secure_chat_foundation.crypto.identity import IdentityKeyPair
@@ -39,6 +48,48 @@ def test_ticket_in_the_url_is_refused(client: TestClient):
     with pytest.raises(WebSocketDisconnect):
         with client.websocket_connect(f"/v1/ws?ticket={ticket}", headers=ORIGIN) as websocket:
             websocket.receive_json()
+    # The URL is in somebody's log by now, so the ticket no longer works anywhere.
+    with client.websocket_connect("/v1/ws", headers=ORIGIN) as websocket:
+        websocket.send_json({"type": "auth", "ticket": ticket})
+        with pytest.raises(WebSocketDisconnect) as closed:
+            websocket.receive_json()
+    assert closed.value.reason == "invalid or expired ticket"
+
+
+def test_the_running_relay_logs_no_ticket(tmp_path):
+    # uvicorn logs the URL of every socket, so this needs the real server, not TestClient.
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    command = "from secure_chat_foundation.api.app import main; main()"
+    settings = {
+        "SECURE_CHAT_PORT": str(port),
+        "SECURE_CHAT_DATABASE_URL": f"sqlite:///{tmp_path / 'relay.db'}",
+        "SECURE_CHAT_ALLOWED_ORIGINS": "https://chat.test",
+    }
+    relay = subprocess.Popen(  # noqa: S603 - a fixed command
+        [sys.executable, "-c", command],
+        env={**os.environ, **settings},
+        stdout=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        for _ in range(100):
+            with suppress(httpx.HTTPError):
+                httpx.get(f"http://127.0.0.1:{port}/healthz")
+                break
+            time.sleep(0.1)
+        with pytest.raises(InvalidStatus, match="403"):
+            connect(f"ws://127.0.0.1:{port}/v1/ws?ticket=secret-ticket", origin="https://chat.test")
+        with connect(f"ws://127.0.0.1:{port}/v1/ws", origin="https://chat.test") as opened:
+            opened.send('{"type": "auth", "ticket": "another-secret"}')
+            with pytest.raises(ConnectionClosed):
+                opened.recv(timeout=5)
+    finally:
+        relay.terminate()
+        log, _ = relay.communicate(timeout=10)
+    assert "ticket_in_url" in log and "ticket_invalid" in log  # the relay's own lines
+    assert "secret" not in log and "?ticket" not in log
 
 
 def test_first_frame_authentication_then_ping(client: TestClient):
@@ -61,6 +112,17 @@ def test_ticket_is_single_use(client: TestClient):
         with pytest.raises(WebSocketDisconnect) as closed:
             websocket.receive_json()
     assert closed.value.code == 1008
+
+
+def test_a_ticket_expires(client: TestClient, monkeypatch):
+    token = register(client, IdentityKeyPair.generate("alice-device"))
+    ticket = _ticket(client, token)
+
+    class AMinuteLater:
+        monotonic = staticmethod(lambda: time.monotonic() + 61)
+
+    monkeypatch.setattr(tickets, "time", AMinuteLater)
+    assert client.app.state.tickets.consume(ticket) is None
 
 
 def test_origin_is_still_enforced(client: TestClient):
@@ -146,3 +208,14 @@ def test_a_malformed_frame_after_login_closes_the_socket(client: TestClient, fra
         with pytest.raises(WebSocketDisconnect) as closed:
             websocket.receive_json()
     assert closed.value.code == 1008
+
+
+def test_an_unknown_action_closes_the_socket(client: TestClient):
+    token = register(client, IdentityKeyPair.generate("alice-device"))
+    with client.websocket_connect("/v1/ws", headers=ORIGIN) as websocket:
+        websocket.send_json({"type": "auth", "ticket": _ticket(client, token)})
+        assert websocket.receive_json()["type"] == "ready"
+        websocket.send_json({"type": "subscribe", "device_id": "bob-device"})
+        with pytest.raises(WebSocketDisconnect) as closed:
+            websocket.receive_json()
+    assert (closed.value.code, closed.value.reason) == (1008, "unsupported action")

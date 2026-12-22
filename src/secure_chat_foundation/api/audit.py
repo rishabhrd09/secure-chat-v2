@@ -1,4 +1,8 @@
-"""Audit trail: a database row for every security decision, mirrored to the log.
+"""Audit trail: a database row for every change, and for refusals that need an explanation.
+
+Those are a wrong invite token, a message in someone else's name, and a message ID that
+belongs to someone else. Bad tokens (401), rate limits (429) and refused sockets are only
+in the log: a row for each would let a stranger fill the database.
 
 The row is the record of truth. The JSON log line lets a SIEM alert on patterns,
 such as repeated invite failures, without querying the database.

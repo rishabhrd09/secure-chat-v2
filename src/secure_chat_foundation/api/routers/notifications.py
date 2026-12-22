@@ -96,8 +96,10 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
 
 def _handshake_refusal(websocket: WebSocket) -> tuple[str, str] | None:
     """Why this socket is not even opened, for the log and for the client; None if it may be."""
-    if "ticket" in websocket.query_params:
-        # Tickets in URLs end up in proxy logs, access logs and browser history.
+    ticket = websocket.query_params.get("ticket")
+    if ticket is not None:
+        # URLs end up in proxy logs and browser history, so this ticket is spent as well.
+        tickets_of(websocket).consume(ticket)
         return "ticket_in_url", "send the ticket in the first frame"
     allowed_origins = settings_of(websocket).allowed_origins
     if allowed_origins and websocket.headers.get("origin") not in allowed_origins:

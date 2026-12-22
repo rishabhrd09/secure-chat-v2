@@ -46,7 +46,8 @@ Nonce12 = Annotated[str, Field(max_length=32), _base64_of(12)]
 
 
 class StrictModel(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    # The text of a validation error can reach the log, so it must not quote the input.
+    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
 
 
 class DeviceRegisterRequest(StrictModel):

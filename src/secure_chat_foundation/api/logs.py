@@ -52,6 +52,16 @@ class _RequestIdFilter(logging.Filter):
         return True
 
 
+class _SocketUrlFilter(logging.Filter):
+    """Drop uvicorn's line per WebSocket: it quotes the URL, with any ticket put there.
+
+    The relay logs every socket itself, without the URL.
+    """
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        return '"WebSocket %s"' not in str(record.msg)
+
+
 class JsonFormatter(logging.Formatter):
     def format(self, record: logging.LogRecord) -> str:
         payload: dict[str, Any] = {
@@ -91,7 +101,10 @@ def logging_config(*, log_format: str, level: str) -> dict[str, Any]:
     return {
         "version": 1,
         "disable_existing_loggers": False,
-        "filters": {"request_id": {"()": _RequestIdFilter}},
+        "filters": {
+            "request_id": {"()": _RequestIdFilter},
+            "socket_url": {"()": _SocketUrlFilter},
+        },
         "formatters": {
             "json": {"()": JsonFormatter},
             "text": {"()": TextFormatter},
@@ -100,7 +113,7 @@ def logging_config(*, log_format: str, level: str) -> dict[str, Any]:
             "stdout": {
                 "class": "logging.StreamHandler",
                 "formatter": formatter,
-                "filters": ["request_id"],
+                "filters": ["request_id", "socket_url"],
                 "stream": "ext://sys.stdout",
             }
         },
