@@ -178,23 +178,20 @@ class SessionState:
         cls,
         identity: IdentityKeyPair,
         responder_bundle: PublicBundle,
-        *,
-        session_id: str | None = None,
     ) -> SessionState:
         """Create a signed ephemeral session-init and local ratchet state."""
         responder_bundle.verify_self_signature()
         if identity.device_id == responder_bundle.device_id:
             raise SessionError("cannot create a session with the same device")
 
-        chosen_session_id = session_id or str(uuid.uuid4())
-        _validate_uuid(chosen_session_id, field="session_id")
+        session_id = str(uuid.uuid4())
         ephemeral_private = X25519PrivateKey.generate()
         ephemeral_public = ephemeral_private.public_key().public_bytes(
             Encoding.Raw, PublicFormat.Raw
         )
         unsigned = SessionInit(
             version=1,
-            session_id=chosen_session_id,
+            session_id=session_id,
             initiator_device_id=identity.device_id,
             responder_device_id=responder_bundle.device_id,
             ephemeral_public_key_b64=b64encode(ephemeral_public),
@@ -203,10 +200,10 @@ class SessionState:
         signature = identity.signing_private_key.sign(_session_init_payload(unsigned))
         session_init = SessionInit(**{**unsigned.as_dict(), "signature_b64": b64encode(signature)})
         shared_secret = ephemeral_private.exchange(responder_bundle.agreement_public_key)
-        root_key = derive_root_key(shared_secret, chosen_session_id)
+        root_key = derive_root_key(shared_secret, session_id)
         return cls._from_root(
             root_key=root_key,
-            session_id=chosen_session_id,
+            session_id=session_id,
             role="initiator",
             initiator_device_id=identity.device_id,
             responder_device_id=responder_bundle.device_id,
@@ -273,15 +270,9 @@ class SessionState:
             pending_session_init=pending_session_init,
         )
 
-    def encrypt(
-        self,
-        plaintext: bytes,
-        *,
-        client_message_id: str | None = None,
-    ) -> EncryptedEnvelope:
+    def encrypt(self, plaintext: bytes) -> EncryptedEnvelope:
         """Encrypt one message with a fresh ratchet-derived AES-GCM key."""
-        message_id = client_message_id or str(uuid.uuid4())
-        _validate_uuid(message_id, field="client_message_id")
+        message_id = str(uuid.uuid4())
         message_number, message_key = self.sending_chain.next_key()
         nonce = os.urandom(12)
         header: dict[str, Any] = {
