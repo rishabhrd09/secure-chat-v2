@@ -45,6 +45,7 @@ async def post_message(
         payload,
         device,
         max_ciphertext_bytes=settings_of(request).max_ciphertext_bytes,
+        max_undelivered=settings_of(request).max_undelivered_per_sender,
     )
     if not accepted.duplicate:
         await connections_of(request).notify(

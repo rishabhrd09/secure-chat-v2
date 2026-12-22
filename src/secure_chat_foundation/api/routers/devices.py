@@ -78,7 +78,12 @@ async def register_device(request: Request, session: Db) -> DeviceRegisterRespon
         raise RequestValidationError(
             [{**error, "loc": ("body", *error["loc"])} for error in errors]
         ) from exc
-    token = await run_in_threadpool(register_new_device, session, payload)
+    token = await run_in_threadpool(
+        register_new_device,
+        session,
+        payload,
+        max_active_devices=settings_of(request).max_active_devices,
+    )
     return DeviceRegisterResponse(device_id=payload.device_id, bearer_token=token)
 
 

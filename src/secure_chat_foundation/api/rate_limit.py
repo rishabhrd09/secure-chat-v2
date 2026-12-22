@@ -35,20 +35,26 @@ class FixedWindowLimiter:
         self._lock = threading.Lock()
         self._last_sweep = time.monotonic()
 
-    def check(self, key: str) -> None:
+    def check(self, key: str, *, count: bool = True) -> None:
+        """Raise RateLimited if ``key`` has no requests left; otherwise use one up.
+
+        With ``count=False`` nothing is used up: that asks whether earlier ones were too many.
+        """
         now = time.monotonic()
         with self._lock:
             self._sweep_locked(now)
             window = self._windows.get(key)
             if window is None or now - window.started_at >= self.window_seconds:
-                self._windows[key] = _Window(started_at=now, count=1)
+                if count:
+                    self._windows[key] = _Window(started_at=now, count=1)
                 return
             if window.count >= self.requests:
                 # Round up: a client that waits exactly this long must find the window over.
                 raise RateLimited(
                     max(1, math.ceil(self.window_seconds - (now - window.started_at)))
                 )
-            window.count += 1
+            if count:
+                window.count += 1
 
     def __len__(self) -> int:
         return len(self._windows)

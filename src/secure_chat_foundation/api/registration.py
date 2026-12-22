@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from fastapi import HTTPException
+from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -12,10 +13,15 @@ from .models import Device
 from .schemas import DeviceRegisterRequest
 
 
-def register_new_device(session: Session, payload: DeviceRegisterRequest) -> str:
+def register_new_device(
+    session: Session, payload: DeviceRegisterRequest, *, max_active_devices: int
+) -> str:
     """Store a device's public bundle; return its bearer token, which is shown only once."""
     if session.get(Device, payload.device_id) is not None:
         raise HTTPException(status_code=409, detail="device_id is already registered")
+    active = session.scalar(select(func.count()).where(Device.revoked.is_(False))) or 0
+    if active >= max_active_devices:
+        raise HTTPException(status_code=507, detail="this relay has no room for another device")
     token, digest = issue_device_token()
     bundle = payload.as_bundle()
     session.add(
