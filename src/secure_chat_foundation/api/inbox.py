@@ -5,7 +5,7 @@ from __future__ import annotations
 from sqlalchemy import Integer, func, select, type_coerce
 from sqlalchemy.orm import Session
 
-from .models import EncryptedMessage
+from .models import UNDELIVERED, EncryptedMessage
 
 
 def inbox_page(
@@ -17,11 +17,7 @@ def inbox_page(
     content, but always holds one, so every message can be fetched. Sizes are read
     first: a large message that does not fit is never loaded.
     """
-    queued = (
-        EncryptedMessage.recipient_device_id == device_id,
-        EncryptedMessage.acknowledged_at.is_(None),
-        EncryptedMessage.purged_at.is_(None),
-    )
+    queued = (EncryptedMessage.recipient_device_id == device_id, *UNDELIVERED)
     size = type_coerce(
         func.length(EncryptedMessage.ciphertext_b64)
         + func.coalesce(func.length(EncryptedMessage.session_init_json), 0),

@@ -20,7 +20,7 @@ from .db import (
     migrate,
 )
 from .models import Device
-from .retention import purge_expired
+from .retention import purge_expired, purge_revoked
 from .revocation import OPERATOR_REASONS, revoke_device
 
 
@@ -34,7 +34,7 @@ def build_parser() -> argparse.ArgumentParser:
         "migrate", help="create or upgrade the database schema (run before a new release)"
     )
     purge = subparsers.add_parser(
-        "purge", help="expire undelivered ciphertext and delete old tombstones"
+        "purge", help="run the retention purge now, as the relay does every hour"
     )
     purge.add_argument("--undelivered-ttl-days", type=_positive_int, default=None)
     purge.add_argument("--tombstone-ttl-days", type=_positive_int, default=None)
@@ -86,6 +86,7 @@ def main(argv: list[str] | None = None) -> None:
                     ),
                 )
             print(
+                f"purged messages of revoked devices: {result.revoked_undelivered}; "
                 f"expired undelivered messages: {result.expired_undelivered}; "
                 f"deleted tombstones: {result.deleted_tombstones}"
             )
@@ -97,8 +98,9 @@ def main(argv: list[str] | None = None) -> None:
                 if device.revoked:
                     print(f"{args.device_id} was already revoked ({device.revoked_reason})")
                     return
-                purged = revoke_device(session, device, revoked_by="operator", reason=args.reason)
-            print(f"revoked {args.device_id}; purged {purged} queued message(s)")
+                revoke_device(session, device, revoked_by="operator", reason=args.reason)
+                print(f"revoked {args.device_id}")
+                print(f"purged {purge_revoked(session, [device.id])} queued message(s)")
     finally:
         engine.dispose()
 
