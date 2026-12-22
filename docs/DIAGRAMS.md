@@ -236,7 +236,7 @@ flowchart TB
     end
     subgraph services["Reached with the instance role"]
       direction LR
-      s3[("S3 + KMS<br/>config, backups, flow logs")] ~~~ ssm["SSM + KMS<br/>secrets"]
+      s3[("S3 + KMS<br/>config, backups, flow logs")] ~~~ ssm["SSM + KMS<br/>secrets"] ~~~ sns["SNS<br/>alert emails"]
     end
     host -. "config, backups, secrets" .-> services
   end
@@ -281,7 +281,7 @@ flowchart TB
 | Testing | pytest with coverage, FastAPI TestClient driving the real CLI code, the suite on PostgreSQL, a remote smoke test, a production-stack rehearsal |
 | Security tooling | ruff, mypy, bandit, pip-audit, CodeQL, Trivy (image and IaC), ShellCheck, actionlint, zizmor |
 | Delivery | Docker (Alpine, hash-locked wheels), Docker Compose, Caddy, GitHub Actions, GHCR, cosign, Dependabot |
-| Cloud | AWS (EC2 Graviton, VPC, IAM, KMS, S3, SSM, ECR, VPC flow logs, Budgets), Terraform, DuckDNS, Let's Encrypt |
+| Cloud | AWS (EC2 Graviton, VPC, IAM, KMS, S3, SSM, ECR, VPC flow logs, CloudWatch, SNS, Budgets), Terraform, DuckDNS, Let's Encrypt |
 | Planned | OpenSearch, Sigma, Semgrep, ZAP, Keycloak, MCP SDK, ML-KEM-768 in the E2EE layer |
 
 ## Topics covered, and where to find them

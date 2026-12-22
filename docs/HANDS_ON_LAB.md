@@ -79,9 +79,9 @@ It appears at once: the relay tells Bob's socket that something arrived, and his
 | `compose up --wait` | Postgres, then migrations as the schema owner, then the relay, then Caddy, each healthy before the next starts |
 | Smoke test | TLS 1.3 only; HSTS; invite-only; members-only key directory; WSS first-frame auth; BOLA and sender-spoofing refused; E2EE round trip; acknowledged messages leave the inbox; revocation |
 | Isolation | The relay cannot reach the internet, its root filesystem is read-only, and its database role cannot change the schema |
-| Drill | After every row is deleted, the backup brings the data back (every table's row count and contents must match) |
+| Drill | After every row is deleted, the backup brings the data back (every table's row count and contents must match). A device revoked after the backup is still revoked after the restore |
 | Rotation | A new invite token and a redeploy recreate the relay: the old token gets 403, the new one passes the invite check |
-| Leak gate | No secret or bearer token in any container log |
+| Leak gate | No secret or bearer token in any container log, and no WebSocket ticket in Caddy's |
 
 **B2. Two devices through Caddy.**
 
@@ -136,7 +136,7 @@ Run each attack, note the response, then find the line that refuses it.
 | C4 | Downgrade to TLS 1.2 | `curl -s --tls-max 1.2 $R/healthz; echo $?` | exit code `35`: handshake refused | `deploy/Caddyfile` `protocols tls1.3` |
 | C5 | Brute-force invites | Run C1 eleven times in a minute | `429` from the eleventh registration attempt in that minute (sooner if B2 or C1 ran in the same minute: they count too). Each refusal before that is an `audit` line with outcome `denied_invite`; the 429s are refused before the invite check, so only the access log shows them | `registration_rate_limit` in `config.py` |
 | C6 | Change the schema as the relay | `dc exec -T -e PGPASSWORD="$(cat .rehearsal/secrets/db_app_password)" postgres psql "host=127.0.0.1 user=secure_chat_app dbname=secure_chat" -c 'DROP TABLE devices'` | `must be owner of table devices` | `deploy/postgres/initdb/10-roles.sh` |
-| C7 | Phone home from the relay | `dc exec -T relay python -c "import socket; socket.create_connection(('1.1.1.1', 443), timeout=3)"` | `Network is unreachable` | `internal: true` networks in `deploy/compose.yaml` |
+| C7 | Phone home from the relay | `dc exec -T relay python -c "import socket; socket.create_connection(('1.1.1.1', 443), timeout=3)"` | `Network unreachable` | `internal: true` networks in `deploy/compose.yaml` |
 | C8 | Tamper with a state file | See below the table | `cannot unlock the state file: wrong passphrase, or the file was modified` | `client/store.py` (ADR-008) |
 | C9 | Send credentials over plain HTTP | `cd .rehearsal/lab && secure-chat-client --state x.json init x-lab && secure-chat-client --state x.json register --server http://example.org; cd ../..` | refused before any request is sent | `client/api_client.py` `require_secure_transport` |
 | C10 | Check the key exchange | `echo \| /opt/homebrew/opt/openssl@3/bin/openssl s_client -connect localhost:8443 -servername localhost -CAfile $SSL_CERT_FILE -brief 2>&1 \| grep group` | `X25519MLKEM768` (hybrid post-quantum) | `deploy/Caddyfile` `curves` |
@@ -160,7 +160,7 @@ A control you have never seen fail is a control you cannot explain. Undo each ch
 
 | # | Break | Then | The safety net that catches it |
 |---|---|---|---|
-| D1 | Delete either `request>headers>X-Invite-Token delete` line from `deploy/Caddyfile` (access log or error log) | `./deploy/rehearse.sh` | The leak gate: `LEAK: invite_token appears in the logs`. Both bugs were found this way. |
+| D1 | Delete the line `request>headers>X-Invite-Token delete` from `deploy/Caddyfile`, or `import private_log` from one of the two logs | `./deploy/rehearse.sh` | The leak gate: `LEAK: invite_token appears in the logs`, or `LEAK: the rotated-out invite token appears in the logs` if only the error log (`log default`) lost its filter. Both logs had this bug, and both were found this way. |
 | D2 | Set `SECURE_CHAT_FORWARDED_ALLOW_IPS: "*"` in `deploy/compose.yaml` | `dc up -d --wait relay` | The relay refuses to start: any client could then fake its IP and dodge the rate limits |
 | D3 | Add a column to a model in `api/models.py` without a migration | `.venv/bin/python -m pytest tests/test_migrations.py` | The schema-drift test diffs the migrations against the models |
 | D4 | Remove `dependencies=[Depends(registration_allowed)]` from the register route in `api/routers/devices.py` | `.venv/bin/python -m pytest tests/test_hardening.py tests/test_client_transport.py` | The invite and registration rate-limit tests fail |
