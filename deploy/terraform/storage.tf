@@ -183,19 +183,12 @@ resource "aws_s3_bucket_policy" "relay" {
 # `terraform apply` publishes them; the deploy command then applies them.
 locals {
   stack_root = "${path.module}/.."
-  stack_files = toset([
-    "compose.yaml",
-    "Caddyfile",
-    "postgres/initdb/10-roles.sh",
-    "bin/secure-chat-admin",
-    "bin/secure-chat-deploy",
-    "bin/secure-chat-secrets",
-    "bin/secure-chat-backup",
-    "bin/secure-chat-restore",
-    "systemd/secure-chat.service",
-    "systemd/secure-chat-backup.service",
-    "systemd/secure-chat-backup.timer",
-  ])
+  stack_files = setunion(
+    ["compose.yaml", "Caddyfile"],
+    fileset(local.stack_root, "postgres/initdb/*.sh"),
+    fileset(local.stack_root, "bin/secure-chat-*"),
+    fileset(local.stack_root, "systemd/secure-chat*"),
+  )
   ssm_prefix = "/${var.name}"
 }
 
@@ -222,6 +215,7 @@ resource "aws_s3_object" "release" {
     ssm_prefix       = local.ssm_prefix
     region           = var.region
     kms_key_alias    = aws_kms_alias.relay.name
+    alert_topic_arn  = aws_sns_topic.alerts.arn
     caddyfile_sha256 = filesha256("${local.stack_root}/Caddyfile")
   })
   content_type           = "text/plain"

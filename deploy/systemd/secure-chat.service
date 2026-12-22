@@ -4,6 +4,7 @@ Description=Secure Chat relay stack (Docker Compose)
 # unit. Containers have restart policies, and live-restore keeps them running.
 Wants=docker.service network-online.target
 After=docker.service network-online.target
+OnFailure=secure-chat-alert@%n.service
 
 [Service]
 Type=oneshot

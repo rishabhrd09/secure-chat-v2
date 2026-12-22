@@ -71,16 +71,20 @@ variable "allow_destroy_with_data" {
   default     = false
 }
 
-variable "budget_alert_email" {
-  description = "If set, AWS Budgets emails this address at 80% (actual) and 100% (forecast) of the monthly budget."
+variable "alert_email" {
+  description = "Address for alerts: the server stopped, a backup failed, or the budget is 80% spent. \"\" turns them off."
   type        = string
-  default     = ""
+
+  validation {
+    condition     = var.alert_email == "" || can(regex("^[^@\\s]+@[^@\\s]+$", var.alert_email))
+    error_message = "Use one email address, or \"\" for no alerts."
+  }
 }
 
 variable "monthly_budget_usd" {
-  description = "Monthly cost budget for the alert above, in US dollars."
+  description = "Monthly budget in US dollars. The stack costs about 15, or 18 with tax, so an alert at 80% means something."
   type        = number
-  default     = 20
+  default     = 30
 }
 
 # Docker Compose is not packaged for Amazon Linux 2023, so it is downloaded from
