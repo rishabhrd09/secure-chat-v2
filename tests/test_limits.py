@@ -46,6 +46,18 @@ def test_a_sender_cannot_fill_the_disk_with_undelivered_messages(relay, people):
     assert _send(relay, people, "alice-device", "bob-device")[1].status_code == 202
 
 
+def test_an_inbox_page_is_small_even_when_every_message_is_not(relay, people):
+    # At 1 MB a page, 110 clients that ask and never read took 200 MB of the proxy's memory.
+    alice, headers = people["alice-device"]
+    session = SessionState.initiate(alice, people["bob-device"][0].public_bundle())
+    for _ in range(4):
+        body = session.encrypt(b"x" * 120_000).as_dict()
+        assert relay.http.post("/v1/messages", headers=headers, json=body).status_code == 202
+    page = relay.http.get("/v1/messages/inbox", headers=people["bob-device"][1])
+    assert len(page.json()["messages"]) == 1
+    assert len(page.content) < 256 * 1024
+
+
 @pytest.mark.parametrize("relay_settings", [{"max_undelivered_per_sender": 2}])
 def test_starting_again_with_a_new_device_does_not_get_round_the_limit(relay, people):
     # Found while documenting the limit: messages from revoked devices stayed in the queue.
