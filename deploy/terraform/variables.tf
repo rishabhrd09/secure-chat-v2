@@ -35,8 +35,9 @@ variable "relay_image" {
   default     = ""
 
   validation {
-    condition     = var.relay_image == "" || can(regex("^[^@\\s]+@sha256:[0-9a-f]{64}$", var.relay_image))
-    error_message = "Pin the image by digest (…@sha256:<64 hex>), never by a mutable tag."
+    # Only the characters of image names: root reads this value from a file on the server.
+    condition     = var.relay_image == "" || can(regex("^[A-Za-z0-9][A-Za-z0-9._/:-]*@sha256:[0-9a-f]{64}$", var.relay_image))
+    error_message = "Pin the image by digest (registry/repository@sha256:<64 hex>), never by a mutable tag."
   }
 }
 
@@ -84,10 +85,16 @@ variable "monthly_budget_usd" {
 
 # Docker Compose is not packaged for Amazon Linux 2023, so it is downloaded from
 # GitHub and verified against these SHA-256 sums (from the release's checksums.txt).
+# Both end up in the script that root runs at the first boot, hence the strict patterns.
 variable "compose_version" {
   description = "Docker Compose release installed on the instance."
   type        = string
   default     = "5.5.1"
+
+  validation {
+    condition     = can(regex("^[0-9]+\\.[0-9]+\\.[0-9]+$", var.compose_version))
+    error_message = "Use a release number such as 5.5.1."
+  }
 }
 
 variable "compose_sha256" {
@@ -96,5 +103,10 @@ variable "compose_sha256" {
   default = {
     aarch64 = "732e3a84c1a0f67256ce80bc2598a24546b10ca05f9faa97efceb1171ece2ef7"
     x86_64  = "db1889184726840f75c4f9c001048430d4f25b3be3cb084d3ddd762bc0aed576"
+  }
+
+  validation {
+    condition     = alltrue([for sum in values(var.compose_sha256) : can(regex("^[0-9a-f]{64}$", sum))])
+    error_message = "A SHA-256 sum has 64 lowercase hex digits."
   }
 }

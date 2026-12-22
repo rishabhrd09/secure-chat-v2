@@ -96,6 +96,9 @@ resource "aws_vpc_security_group_egress_rule" "web" {
 }
 
 # S3 traffic (config sync, backups) stays on the AWS network. Gateway endpoints are free.
+# It has no policy of its own: outbound HTTPS is open anyway (above), and a policy would have
+# to list AWS's own buckets for packages and image layers, so a mistake in it would stop
+# security updates. What the server may do in S3 is set by its role and the bucket policy.
 resource "aws_vpc_endpoint" "s3" {
   vpc_id            = aws_vpc.relay.id
   service_name      = "com.amazonaws.${var.region}.s3"
