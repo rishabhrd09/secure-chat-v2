@@ -121,6 +121,8 @@ def test_an_empty_secret_file_is_refused(tmp_path):
         ({"SECURE_CHAT_LOG_FORMAT": "xml"}, "log format"),
         ({"SECURE_CHAT_PORT": "70000"}, "out of range"),
         ({"SECURE_CHAT_RATE_LIMIT_REQUESTS": "0"}, "positive"),
+        ({"SECURE_CHAT_MAX_ACTIVE_DEVICES": "0"}, "positive"),
+        ({"SECURE_CHAT_PURGE_INTERVAL_SECONDS": "-1"}, "0 .off. or positive"),
     ],
 )
 def test_malformed_settings_are_refused(environ, message):

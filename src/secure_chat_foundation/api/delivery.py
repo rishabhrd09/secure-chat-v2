@@ -11,7 +11,7 @@ import json
 from dataclasses import dataclass
 
 from fastapi import HTTPException
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -20,7 +20,7 @@ from secure_chat_foundation.crypto.identity import PublicBundle
 from secure_chat_foundation.crypto.session import EncryptedEnvelope, SessionInit
 
 from .audit import record_audit
-from .models import Device, EncryptedMessage
+from .models import UNDELIVERED, Device, EncryptedMessage
 from .schemas import MessageCreateRequest, envelope_digest
 
 
@@ -37,6 +37,7 @@ def accept_message(
     sender: Device,
     *,
     max_ciphertext_bytes: int,
+    max_undelivered: int,
 ) -> Accepted:
     """Authorise, check and store an envelope. Idempotent per (sender, client_message_id)."""
     if payload.sender_device_id != sender.id:
@@ -62,22 +63,14 @@ def accept_message(
         _check_session_init(envelope, envelope.session_init, sender)
 
     digest = envelope_digest(payload)
-    existing = session.scalar(
-        select(EncryptedMessage).where(
-            EncryptedMessage.sender_device_id == sender.id,
-            EncryptedMessage.client_message_id == payload.client_message_id,
+    earlier_id = _accepted_before(session, payload, digest)
+    if earlier_id is not None:
+        return Accepted(earlier_id, duplicate=True, recipient_device_id=recipient.id)
+    if _undelivered_from(session, sender) >= max_undelivered:
+        # 507, not 4xx: the message is fine and can be sent once others are delivered.
+        raise HTTPException(
+            status_code=507, detail="too many of your messages are still waiting for delivery"
         )
-    )
-    if existing is not None:
-        # Compare digests, not ciphertext: delivered rows no longer hold content.
-        if existing.envelope_sha256 is None or not hmac.compare_digest(
-            existing.envelope_sha256, digest
-        ):
-            raise HTTPException(
-                status_code=409,
-                detail="client_message_id was already used with different content",
-            )
-        return Accepted(existing.id, duplicate=True, recipient_device_id=recipient.id)
 
     row = EncryptedMessage(
         version=payload.version,
@@ -111,6 +104,33 @@ def accept_message(
             status_code=409, detail="duplicate or conflicting ratchet message number"
         ) from exc
     return Accepted(row.id, duplicate=False, recipient_device_id=recipient.id)
+
+
+def _accepted_before(session: Session, payload: MessageCreateRequest, digest: str) -> int | None:
+    """The ID this very envelope got when it was sent before, if it was."""
+    existing = session.scalar(
+        select(EncryptedMessage).where(
+            EncryptedMessage.sender_device_id == payload.sender_device_id,
+            EncryptedMessage.client_message_id == payload.client_message_id,
+        )
+    )
+    if existing is None:
+        return None
+    # Compare digests, not ciphertext: delivered rows no longer hold content.
+    if existing.envelope_sha256 is None or not hmac.compare_digest(
+        existing.envelope_sha256, digest
+    ):
+        raise HTTPException(
+            status_code=409, detail="client_message_id was already used with different content"
+        )
+    return existing.id
+
+
+def _undelivered_from(session: Session, sender: Device) -> int:
+    waiting = select(func.count()).where(
+        EncryptedMessage.sender_device_id == sender.id, *UNDELIVERED
+    )
+    return session.scalar(waiting) or 0
 
 
 def _check_session_init(envelope: EncryptedEnvelope, init: SessionInit, sender: Device) -> None:

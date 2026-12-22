@@ -65,6 +65,9 @@ class Settings:
     rate_limit_window_seconds: int = 60
     # Registration is the only unauthenticated write, so it gets a tighter per-IP limit.
     registration_rate_limit: int = 10
+    # Together these bound the queue: 200 x 50 messages of 175 KB are 1.75 GB.
+    max_undelivered_per_sender: int = 200
+    max_active_devices: int = 50
     # Undelivered ciphertext is purged after this many days.
     undelivered_ttl_days: int = 30
     # Content-free tombstones keep retries idempotent; they are deleted after this.
@@ -89,6 +92,8 @@ class Settings:
             "rate_limit_requests": self.rate_limit_requests,
             "rate_limit_window_seconds": self.rate_limit_window_seconds,
             "registration_rate_limit": self.registration_rate_limit,
+            "max_undelivered_per_sender": self.max_undelivered_per_sender,
+            "max_active_devices": self.max_active_devices,
             "undelivered_ttl_days": self.undelivered_ttl_days,
             "tombstone_ttl_days": self.tombstone_ttl_days,
         }
@@ -224,6 +229,8 @@ ENV_VARIABLES: dict[str, tuple[str, Callable[[str], object]]] = {
     "RATE_LIMIT_REQUESTS": ("rate_limit_requests", int),
     "RATE_LIMIT_WINDOW_SECONDS": ("rate_limit_window_seconds", int),
     "REGISTRATION_RATE_LIMIT": ("registration_rate_limit", int),
+    "MAX_UNDELIVERED_PER_SENDER": ("max_undelivered_per_sender", int),
+    "MAX_ACTIVE_DEVICES": ("max_active_devices", int),
     "UNDELIVERED_TTL_DAYS": ("undelivered_ttl_days", int),
     "TOMBSTONE_TTL_DAYS": ("tombstone_ttl_days", int),
     "PURGE_INTERVAL_SECONDS": ("purge_interval_seconds", int),

@@ -47,14 +47,19 @@ def client_ip(connection: HTTPConnection) -> str:
     return connection.client.host if connection.client else "unknown"
 
 
-def check_rate(connection: HTTPConnection, key: str) -> None:
+def check_rate(connection: HTTPConnection, key: str, *, count: bool = True) -> None:
+    """Count a request against ``key``: "<what>:<device>" once a device has signed in.
+
+    Its address does not matter then, or it could start afresh from every new one. Only
+    callers without a device are counted by address.
+    """
     limiter = cast(FixedWindowLimiter, connection.app.state.limiter)
-    limiter.check(f"{client_ip(connection)}:{key}")
+    limiter.check(key, count=count)
 
 
 def check_registration_rate(connection: HTTPConnection) -> None:
     limiter = cast(FixedWindowLimiter, connection.app.state.registration_limiter)
-    limiter.check(f"{client_ip(connection)}:register")
+    limiter.check(client_ip(connection))
 
 
 def get_db(request: Request) -> Iterator[Session]:
@@ -70,13 +75,18 @@ Db = Annotated[Session, Depends(get_db)]
 
 
 def current_device(
+    request: Request,
     session: Db,
     credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(_bearer)],
 ) -> Device:
     """The device whose bearer token authenticates this request."""
+    failures = f"failed-sign-in:{client_ip(request)}"
+    # An address that failed too often is refused before the database is asked again.
+    check_rate(request, failures, count=False)
     # HTTPBearer returns credentials only for the Bearer scheme.
     device = device_for_token(session, credentials.credentials) if credentials else None
     if device is None:
+        check_rate(request, failures)
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="missing bearer token" if credentials is None else "invalid bearer token",

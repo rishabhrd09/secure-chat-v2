@@ -45,18 +45,9 @@ def websocket_ticket(request: Request, device: CurrentDevice) -> WebSocketTicket
 
 @router.websocket("/v1/ws")
 async def websocket_endpoint(websocket: WebSocket) -> None:
-    allowed_origins = settings_of(websocket).allowed_origins
-    if allowed_origins and websocket.headers.get("origin") not in allowed_origins:
-        await _refuse(websocket, "origin_denied", "origin not allowed")
-        return
-    if "ticket" in websocket.query_params:
-        # Tickets in URLs end up in proxy logs, access logs and browser history.
-        await _refuse(websocket, "ticket_in_url", "send the ticket in the first frame")
-        return
-    try:
-        check_rate(websocket, "ws-connect")
-    except RateLimited:
-        await _refuse(websocket, "rate_limited", "rate limit exceeded")
+    refusal = _handshake_refusal(websocket)
+    if refusal is not None:
+        await _refuse(websocket, *refusal)
         return
     await websocket.accept()
     device_id = await _authenticate_first_frame(websocket)
@@ -80,6 +71,12 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
         while True:
             try:
                 message = await websocket.receive_json()
+                check_rate(websocket, f"ws-frame:{device_id}")
+            except RateLimited:
+                await _refuse(
+                    websocket, "rate_limited", "rate limit exceeded", event="websocket_frame"
+                )
+                return
             except (ValueError, KeyError, TypeError):
                 # Not JSON, or a binary frame: the protocol uses neither.
                 await _refuse(
@@ -95,6 +92,21 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
         return
     finally:
         await connections.disconnect(device_id, websocket)
+
+
+def _handshake_refusal(websocket: WebSocket) -> tuple[str, str] | None:
+    """Why this socket is not even opened, for the log and for the client; None if it may be."""
+    if "ticket" in websocket.query_params:
+        # Tickets in URLs end up in proxy logs, access logs and browser history.
+        return "ticket_in_url", "send the ticket in the first frame"
+    allowed_origins = settings_of(websocket).allowed_origins
+    if allowed_origins and websocket.headers.get("origin") not in allowed_origins:
+        return "origin_denied", "origin not allowed"
+    try:
+        check_rate(websocket, f"ws-connect:{client_ip(websocket)}")
+    except RateLimited:
+        return "rate_limited", "rate limit exceeded"
+    return None
 
 
 async def _authenticate_first_frame(websocket: WebSocket) -> str | None:
