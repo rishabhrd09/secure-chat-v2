@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import re
 from datetime import datetime
 from typing import Annotated, Literal
 
@@ -14,10 +13,10 @@ from secure_chat_foundation.crypto.encoding import EncodingError, b64decode
 from secure_chat_foundation.crypto.identity import PublicBundle
 from secure_chat_foundation.crypto.session import EncryptedEnvelope
 from secure_chat_foundation.dispositions import Disposition, RejectReason
+from secure_chat_foundation.wire import DEVICE_ID_PATTERN
 
 from .models import EncryptedMessage
 
-DEVICE_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{2,63}$")
 # Canonical lowercase UUID text, exactly as clients generate it. The value is bound
 # into the AEAD associated data, so a second spelling of the same UUID is refused.
 UUID_RE = r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
@@ -39,7 +38,7 @@ def _base64_of(length: int) -> AfterValidator:
 # Every field is bounded before anything else looks at it, so an oversized value is a
 # validation error (422), never a database error. Lengths cap the text before decoding.
 Uuid = Annotated[str, Field(pattern=UUID_RE)]
-DeviceId = Annotated[str, Field(min_length=3, max_length=64, pattern=DEVICE_ID_RE.pattern)]
+DeviceId = Annotated[str, Field(min_length=3, max_length=64, pattern=DEVICE_ID_PATTERN)]
 Key32 = Annotated[str, Field(max_length=64), _base64_of(32)]
 Signature64 = Annotated[str, Field(max_length=128), _base64_of(64)]
 Nonce12 = Annotated[str, Field(max_length=32), _base64_of(12)]

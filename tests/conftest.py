@@ -26,14 +26,12 @@ from sqlalchemy import create_engine, text
 from sqlalchemy.engine import make_url
 
 from secure_chat_foundation.api.app import create_app
-from secure_chat_foundation.client import cli
+from secure_chat_foundation.client import api_client, cli
 from secure_chat_foundation.client.store import KdfParams, LocalState, StateFile
 from secure_chat_foundation.config import Settings
 
-from relay_helpers import ALLOWED_ORIGIN, INVITE
+from relay_helpers import ALLOWED_ORIGIN, INVITE, PASSPHRASE, RELAY_URL
 
-RELAY_URL = "http://testserver"
-PASSPHRASE = "correct horse battery staple"
 # Test-only: the weakest parameters the store accepts, to keep the suite fast.
 FAST_TEST_KDF = KdfParams(time_cost=1, memory_cost_kib=8 * 1024, parallelism=1)
 
@@ -134,6 +132,18 @@ def make_device(tmp_path: Path, relay: Relay):
         return Device(device_id=device_id, path=path, store=store, state=state, http=relay.http)
 
     return _make
+
+
+@pytest.fixture
+def command(relay: Relay, monkeypatch: pytest.MonkeyPatch) -> Callable[..., None]:
+    """Run ``secure-chat-client`` for a device, as its user would, against the relay above."""
+    monkeypatch.setattr(api_client.httpx, "Client", lambda **_options: relay.http)
+    monkeypatch.setenv(cli.PASSPHRASE_ENV, PASSPHRASE)
+
+    def _run(device: Device, *arguments: str) -> None:
+        cli.main(["--state", str(device.path), *arguments])
+
+    return _run
 
 
 @pytest.fixture

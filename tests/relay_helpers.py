@@ -11,6 +11,9 @@ ALLOWED_ORIGIN = "https://chat.test"
 ORIGIN = {"origin": ALLOWED_ORIGIN}
 # The invite token of the invite_only relay fixture.
 INVITE = "invite-" + "a" * 40
+# A loopback name, so that the client accepts plain HTTP; the requests stay in-process.
+RELAY_URL = "http://localhost"
+PASSPHRASE = "correct horse battery staple"
 
 
 def register(http: TestClient, identity: IdentityKeyPair) -> str:
