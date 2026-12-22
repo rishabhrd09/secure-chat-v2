@@ -25,6 +25,7 @@ from ..dependencies import (
 )
 from ..models import Device
 from ..registration import register_new_device
+from ..retention import purge_revoked
 from ..revocation import revoke_device
 from ..schemas import (
     DeviceRegisterRequest,
@@ -109,9 +110,8 @@ async def revoke_me(
 ) -> RevokeResponse:
     check_rate(request, f"revoke:{device.id}")
     reason = (body or RevokeRequest()).reason
-    purged = await run_in_threadpool(
-        revoke_device, session, device, revoked_by="self", reason=reason
-    )
+    await run_in_threadpool(revoke_device, session, device, revoked_by="self", reason=reason)
     tickets_of(request).discard_device(device.id)
     await connections_of(request).close_device(device.id, reason="device revoked")
+    purged = await run_in_threadpool(purge_revoked, session, [device.id])
     return RevokeResponse(device_id=device.id, revoked=True, purged_messages=purged)

@@ -32,6 +32,7 @@ FIELDS = (
     "device_id",
     "outcome",
     "resource_id",
+    "revoked_undelivered",
     "expired_undelivered",
     "deleted_tombstones",
 )

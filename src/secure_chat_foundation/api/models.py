@@ -98,6 +98,10 @@ class EncryptedMessage(Base):
     )
 
 
+# A message that still waits for its recipient: neither acknowledged nor expired.
+UNDELIVERED = (EncryptedMessage.acknowledged_at.is_(None), EncryptedMessage.purged_at.is_(None))
+
+
 class AuditEvent(Base):
     """Append-only: a database trigger refuses UPDATE and DELETE (migration 0002)."""
 

@@ -2,36 +2,24 @@
 
 from __future__ import annotations
 
-from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from .audit import record_audit
-from .models import Device, EncryptedMessage, utc_now
-from .retention import purge_content
+from .models import Device, utc_now
 
 OPERATOR_REASONS = ("lost", "compromised", "retired", "policy")
 
 
-def revoke_device(session: Session, device: Device, *, revoked_by: str, reason: str) -> int:
-    """Revoke a device and purge ciphertext it can no longer fetch.
+def revoke_device(session: Session, device: Device, *, revoked_by: str, reason: str) -> None:
+    """Revoke a device: its token stops working at once, and its ID is never free again.
 
-    Returns the number of queued messages purged.  The bearer token stops working
-    immediately (authentication checks ``revoked``), and the device ID can never be
-    registered again.
+    This is committed on its own. The callers purge the device's messages afterwards
+    (``retention.purge_revoked``), because that can take a while or fail, and neither may
+    keep a stolen token alive.
     """
-    now = utc_now()
     device.revoked = True
-    device.revoked_at = now
+    device.revoked_at = utc_now()
     device.revoked_reason = f"{revoked_by}:{reason}"
-    pending = session.scalars(
-        select(EncryptedMessage).where(
-            EncryptedMessage.recipient_device_id == device.id,
-            EncryptedMessage.acknowledged_at.is_(None),
-            EncryptedMessage.purged_at.is_(None),
-        )
-    ).all()
-    for row in pending:
-        purge_content(row, disposition="recipient_revoked", now=now)
     record_audit(
         session,
         event_type="device_revoked",
@@ -40,4 +28,3 @@ def revoke_device(session: Session, device: Device, *, revoked_by: str, reason: 
         resource_id=device.id,
     )
     session.commit()
-    return len(pending)

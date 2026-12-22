@@ -12,7 +12,7 @@ from ..delivery import accept_message
 from ..dependencies import CurrentDevice, Db, check_rate, connections_of, settings_of
 from ..inbox import inbox_page
 from ..models import EncryptedMessage, utc_now
-from ..retention import purge_content
+from ..retention import without_content
 from ..schemas import (
     AckRequest,
     AckResponse,
@@ -103,7 +103,8 @@ def acknowledge(
         now = utc_now()
         row.acknowledged_at = now
         # The recipient has the message (or has rejected it): drop the content.
-        purge_content(row, disposition=ack.disposition, now=now)
+        for column, value in without_content(disposition=ack.disposition, now=now).items():
+            setattr(row, column, value)
         record_audit(
             session,
             event_type="message_ack",

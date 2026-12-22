@@ -102,6 +102,7 @@ async def _purge_periodically(session_factory: sessionmaker[Session], settings: 
                 "retention purge finished",
                 extra={
                     "event": "retention_purge",
+                    "revoked_undelivered": result.revoked_undelivered,
                     "expired_undelivered": result.expired_undelivered,
                     "deleted_tombstones": result.deleted_tombstones,
                 },

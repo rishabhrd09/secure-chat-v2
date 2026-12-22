@@ -7,6 +7,7 @@ from sqlalchemy import select
 from starlette.websockets import WebSocketDisconnect
 
 from secure_chat_foundation.api.models import AuditEvent, EncryptedMessage
+from secure_chat_foundation.api.routers import devices
 from secure_chat_foundation.client import cli
 from secure_chat_foundation.crypto.identity import IdentityKeyPair
 from secure_chat_foundation.crypto.session import SessionState
@@ -60,6 +61,26 @@ def test_revoked_device_is_gone_cannot_receive_and_cannot_be_reclaimed(relay):
     assert reclaim.status_code == 409
 
 
+def test_a_device_is_cut_off_even_if_its_queue_cannot_be_purged(relay, monkeypatch):
+    # Found by the review: the queue was loaded into memory first. With enough messages in
+    # it the relay ran out of memory, the revocation was lost, and the token kept working.
+    def no_memory(*_args):
+        raise MemoryError
+
+    monkeypatch.setattr(devices, "purge_revoked", no_memory)
+    token = register(relay.http, IdentityKeyPair.generate("bob-device"))
+    ticket = relay.http.post("/v1/ws-ticket", headers=auth(token)).json()["ticket"]
+    with relay.http.websocket_connect("/v1/ws", headers=ORIGIN) as socket:
+        socket.send_json({"type": "auth", "ticket": ticket})
+        assert socket.receive_json()["type"] == "ready"
+        failed = relay.http.post("/v1/devices/me/revoke", headers=auth(token))
+        with pytest.raises(WebSocketDisconnect) as closed:
+            socket.receive_json()
+    assert failed.status_code == 500
+    assert (closed.value.code, closed.value.reason) == (1008, "device revoked")
+    assert relay.http.get("/v1/messages/inbox", headers=auth(token)).status_code == 401
+
+
 def test_operator_can_revoke_a_lost_device(relay, monkeypatch, capsys):
     from secure_chat_foundation.api import admin
 
@@ -69,11 +90,16 @@ def test_operator_can_revoke_a_lost_device(relay, monkeypatch, capsys):
     assert "revoked bob-device" in capsys.readouterr().out
     assert relay.http.get("/v1/messages/inbox", headers=auth(token)).status_code == 401
 
-    with pytest.raises(SystemExit):
+    admin.main(["revoke-device", "bob-device", "--reason", "policy"])
+    assert "already revoked (operator:lost)" in capsys.readouterr().out
+    with pytest.raises(SystemExit, match="no device 'nobody-device'"):
         admin.main(["revoke-device", "nobody-device", "--reason", "lost"])
 
 
-def test_cli_revoke_and_how_peers_handle_a_revoked_device(make_device, relay, capsys):
+def test_cli_revoke_and_how_peers_handle_a_revoked_device(make_device, monkeypatch, capsys):
+    # The relay drops what a revoked device had queued. This one does not, because a client
+    # must not rely on it: the message may be on its way already, or the relay dishonest.
+    monkeypatch.setattr(devices, "purge_revoked", lambda *_args: 0)
     alice, bob = make_device("alice-device"), make_device("bob-device")
     alice.send(bob, "hi bob")
     bob.sync()
