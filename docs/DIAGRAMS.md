@@ -250,7 +250,7 @@ flowchart TB
     direction LR
     push["Push"] --> tests["Tests on SQLite and Postgres<br/>lint, types, audits"]
     push --> scans["Image and IaC scans"]
-    push --> rehearsal["Production rehearsal<br/>smoke, isolation, restore, rotation, leak gate"]
+    push --> rehearsal["Production rehearsal<br/>smoke, isolation, restore, rotation, leaks, crashes"]
   end
   subgraph release["A release tag"]
     direction LR

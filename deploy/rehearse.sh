@@ -3,7 +3,7 @@
 # build the image, generate throwaway secrets, start the production stack with
 # Caddy's local CA, run the smoke test, then the isolation checks, a
 # backup-and-restore drill (a revoked device must stay revoked), an
-# invite-token rotation and the log leak gate.
+# invite-token rotation, and a search of all logs for secrets and crashes.
 #
 #   deploy/rehearse.sh          everything above
 #   deploy/rehearse.sh down     stop the rehearsal and delete its data
@@ -98,6 +98,13 @@ answer = httpx.post(
 )
 print(answer.raise_for_status().json()["bearer_token"])
 PY
+}
+
+# Whether this text is anywhere in the containers' logs. This reads a file on purpose: in
+# `printf ... | grep -q`, grep stops at the first match. If 64 KB or more follow, printf
+# then fails, and pipefail turns "found" into "not found".
+logged() {
+  grep -qF -- "$1" "$work/containers.log"
 }
 
 # Fail unless the status is the expected one.
@@ -224,32 +231,44 @@ EOF
   echo "the relay was recreated: the old invite token is refused (403), the new one passes (422 for the empty body)"
 
   echo "==> no secret appears in any container log"
-  local logs leaked=0
-  logs=$(compose logs --no-color 2>&1)
+  local leaked=0
+  (umask 077 && compose logs --no-color >"$work/containers.log" 2>&1)
+  if ! logged /healthz; then
+    echo "FAIL: the smoke test's first request is not in the logs, so nothing else would be found" >&2
+    return 1
+  fi
   for name in postgres_superuser_password db_owner_password db_app_password invite_token; do
-    if printf '%s' "$logs" | grep -qF "$(cat "$work/secrets/$name")"; then
+    if logged "$(cat "$work/secrets/$name")"; then
       echo "LEAK: $name appears in the logs" >&2
       leaked=1
     fi
   done
-  if printf '%s' "$logs" | grep -qF "$old_invite"; then
+  if logged "$old_invite"; then
     echo "LEAK: the rotated-out invite token appears in the logs" >&2
     leaked=1
   fi
-  if printf '%s' "$logs" | grep -qF "$stolen" ||
-    printf '%s' "$logs" | grep -qE 'Bearer [A-Za-z0-9_-]{20,}'; then
+  if logged "$stolen" || grep -qE 'Bearer [A-Za-z0-9_-]{20,}' "$work/containers.log"; then
     echo "LEAK: a bearer token appears in the logs" >&2
     leaked=1
   fi
   # The smoke test put a WebSocket ticket into a URL, as a faulty client might.
-  if compose logs --no-color caddy 2>&1 | grep -qF 'ticket='; then
+  if grep -qE '^caddy.*ticket=' "$work/containers.log"; then
     echo "LEAK: a WebSocket ticket from a URL appears in Caddy's log" >&2
     leaked=1
   fi
   if [ "$leaked" != 0 ]; then
     return 1
   fi
-  echo "no secret, bearer token or ticket in $(printf '%s\n' "$logs" | wc -l | tr -d ' ') log lines"
+  echo "no secret, bearer token or ticket in $(wc -l <"$work/containers.log" | tr -d ' ') log lines"
+
+  echo "==> nothing crashed"
+  # Caddy, Python and PostgreSQL survive most crashes, so only their logs tell.
+  if grep -E 'panic|Traceback|PANIC|terminated by signal' "$work/containers.log" |
+    cut -c 1-300 >&2; then
+    echo "FAIL: a crash is in the logs" >&2
+    return 1
+  fi
+  echo "no crash in any container log"
 
   cat <<EOF
 
