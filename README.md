@@ -257,7 +257,9 @@ docs/                 deployment guide, hands-on lab, threat model, claims,
 7. [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)
 8. [`docs/adr/`](docs/adr/): decisions 001–015, including [ADR-011](docs/adr/011-thesis-anonymous-credential-lessons.md) on the M.Tech thesis and ADRs 012–014 on the deployment
 9. [`docs/LEGACY_AUDIT.md`](docs/LEGACY_AUDIT.md): how v1 came from the 2022 college project
-10. [`CHANGELOG.md`](CHANGELOG.md)
+10. [`docs/SECURITY_REVIEW.md`](docs/SECURITY_REVIEW.md): a full review of December 2026, what it found, and what changed
+11. [`docs/DEMO_SCRIPT.md`](docs/DEMO_SCRIPT.md): the project in ten minutes
+12. [`CHANGELOG.md`](CHANGELOG.md)
 
 ## License
 
