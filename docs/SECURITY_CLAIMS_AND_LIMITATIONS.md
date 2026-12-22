@@ -57,11 +57,11 @@ Every claim below is backed by code and an automated test or check. Items marked
 
 ## Deployment claims (Phase 1)
 
-Checked by `scripts/smoke_test.py` and `deploy/rehearse.sh` (locally now; in CI on every push to main and every pull request once the repository is published), and by `tests/test_config.py`, `tests/test_hardening.py`, `tests/test_migrations.py` and `tests/test_client_transport.py`.
+Checked by `scripts/smoke_test.py` and `deploy/rehearse.sh` (locally, and in CI on every push to main and every pull request), and by `tests/test_config.py`, `tests/test_hardening.py`, `tests/test_migrations.py` and `tests/test_client_transport.py`.
 
 **Transport**
 - The edge accepts TLS 1.3 only, and TLS 1.2 handshakes fail. It prefers the hybrid post-quantum group X25519MLKEM768, which OpenSSL 3.5+ clients negotiate by default, and still serves classical clients with X25519.
-- HSTS (one year) and no-store, nosniff, frame-deny and CSP headers are sent. No `Server` header.
+- HSTS (one year) and no-store, nosniff, frame-deny and CSP headers are sent. No `Server` header over HTTPS; the redirect from port 80 names Caddy.
 - The client refuses to send credentials over plain HTTP, except to localhost.
 
 **Access**

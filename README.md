@@ -6,7 +6,7 @@ An end-to-end-encrypted messaging relay and client in Python, built and secured 
 
 ## Status
 
-**Phase 1 of the [v2 roadmap](docs/V2_ROADMAP.md) is built and rehearsed:** the relay is production-hardened and has a complete AWS deployment (Terraform, Caddy, PostgreSQL), a CI pipeline set up to rehearse that stack on every push to main and every pull request (it first runs when the repository is published), and a runbook. The first live deploy needs only an AWS account and a DuckDNS name: follow [`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md).
+**Phase 1 of the [v2 roadmap](docs/V2_ROADMAP.md) is built and rehearsed:** the relay is production-hardened and has a complete AWS deployment (Terraform, Caddy, PostgreSQL), a CI pipeline that rehearses that stack on every push to main and every pull request, and a runbook. The first live deploy needs only an AWS account and a DuckDNS name: follow [`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md).
 
 | Phase 1 control | Evidence |
 |---|---|

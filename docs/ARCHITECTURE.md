@@ -57,7 +57,7 @@ The schema uses three entities:
 
 - `devices`: public keys, signature, token digest, revocation status, time and reason;
 - `encrypted_messages`: routing metadata and opaque protocol bytes until delivery, then a tombstone with disposition, digest and purge time;
-- `audit_events`: registration, queue, acknowledgement, and denied authorization events.
+- `audit_events`: registrations and refused invites, queued and acknowledged messages, revocations, and denied access to another device's messages. Rows can only be added.
 
 Production uses PostgreSQL 17; SQLite keeps development and most tests simple, and the whole suite also runs on PostgreSQL. Alembic migrations own the schema ([ADR-014](adr/014-migrations-and-least-privilege-database-roles.md)): production runs them as a separate step under a role that owns the schema, and the relay connects as a role that can only read and write rows.
 

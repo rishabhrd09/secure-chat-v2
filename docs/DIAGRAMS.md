@@ -155,7 +155,7 @@ stateDiagram-v2
 
 ## 8. Module dependencies
 
-Arrows point from a module to what it imports. Boxes with several names group modules at the same level. Several modules also import the lower-level crypto helpers (`identity`, `encoding`) directly; those edges are left out for readability. The TLS lab is self-contained.
+Arrows point from a module to what it imports. Boxes with several names group modules at the same level. Edges that skip a level are left out for readability: several modules import the crypto helpers (`identity`, `encoding`) directly, and the routers use `models.py` and the audit log themselves. The TLS lab is self-contained.
 
 ```mermaid
 flowchart TB
@@ -168,14 +168,16 @@ flowchart TB
     direction TB
     app["app.py<br/>assembles the relay"] --> edge["middleware · errors"]
     app --> routers["routers/<br/>health · devices · messages · notifications"]
+    app --> services & guards
     routers --> deps["dependencies.py<br/>session · caller · shared state"]
     routers --> schemas["schemas.py"]
-    routers --> services["delivery · inbox · registration<br/>revocation · retention"]
+    routers --> services["delivery · inbox · registration<br/>revocation · retention"] --> schemas
     deps --> guards["auth · tickets<br/>rate_limit · websockets"]
     admin["admin.py<br/>operator CLI"] --> services
     services & edge --> ops["audit · logs"]
-    app & admin --> db["db.py<br/>+ migrations/"]
-    guards & services & ops & db --> models["models.py"]
+    edge & services --> guards
+    app & admin & routers --> db["db.py<br/>+ migrations/"]
+    guards & services & schemas & ops & db --> models["models.py"]
   end
   subgraph crypto_pkg["crypto/"]
     direction TB
@@ -189,7 +191,7 @@ flowchart TB
   end
   shared["config.py · dispositions.py · wire.py"]
   cli & store & api_client --> session
-  services & schemas --> session
+  services & schemas & edge --> session
   client_pkg & api_pkg --> shared
 ```
 
@@ -276,7 +278,7 @@ flowchart TB
 | Cryptography | pyca/cryptography 50 (X25519, Ed25519, HKDF-SHA256, HMAC-SHA256, AES-256-GCM), argon2-cffi (Argon2id) |
 | TLS lab | Python `ssl`, OpenSSL PKI script, TLS 1.3, mutual TLS |
 | Testing | pytest with coverage, FastAPI TestClient driving the real CLI code, the suite on PostgreSQL, a remote smoke test, a production-stack rehearsal |
-| Security tooling | ruff, mypy, bandit, pip-audit, CodeQL, Trivy (image and IaC), ShellCheck, actionlint, zizmor |
+| Security tooling | ruff, mypy, bandit, pip-audit, CodeQL, gitleaks, Trivy (image and IaC), ShellCheck, actionlint, zizmor |
 | Delivery | Docker (Alpine, hash-locked wheels), Docker Compose, Caddy, GitHub Actions, GHCR, cosign, Dependabot |
 | Cloud | AWS (EC2 Graviton, VPC, IAM, KMS, S3, SSM, ECR, VPC flow logs, Budgets), Terraform, DuckDNS, Let's Encrypt |
 | Planned | OpenSearch, Sigma, Semgrep, ZAP, Keycloak, MCP SDK, ML-KEM-768 in the E2EE layer |
