@@ -89,6 +89,14 @@ def accept_message(
         envelope_sha256=digest,
     )
     session.add(row)
+    try:
+        session.flush()
+    except IntegrityError as exc:
+        session.rollback()
+        raise HTTPException(
+            status_code=409, detail="duplicate or conflicting ratchet message number"
+        ) from exc
+    # Only now: the log line must not report success for a message the database refuses.
     record_audit(
         session,
         event_type="message_queued",
@@ -96,13 +104,7 @@ def accept_message(
         actor_device_id=sender.id,
         resource_id=payload.client_message_id,
     )
-    try:
-        session.commit()
-    except IntegrityError as exc:
-        session.rollback()
-        raise HTTPException(
-            status_code=409, detail="duplicate or conflicting ratchet message number"
-        ) from exc
+    session.commit()
     return Accepted(row.id, duplicate=False, recipient_device_id=recipient.id)
 
 

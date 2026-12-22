@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from typing import Annotated
 
 from fastapi import APIRouter, Body, HTTPException, Path, Query, Request
@@ -22,6 +23,7 @@ from ..schemas import (
     StoredEnvelopeResponse,
 )
 
+LOGGER = logging.getLogger("secure_chat_foundation.api")
 # IDs fit in a signed 64-bit integer; anything larger is a validation error, not a crash.
 MAX_ID = 2**63 - 1
 InboxCursor = Annotated[int, Query(ge=0, le=MAX_ID)]
@@ -72,7 +74,21 @@ def inbox(
         limit=min(limit, settings.inbox_page_size),
         max_bytes=settings.inbox_page_bytes,
     )
-    messages = [StoredEnvelopeResponse.from_row(row) for row in rows]
+    messages = []
+    for row in rows:
+        try:
+            messages.append(StoredEnvelopeResponse.from_row(row))
+        except ValueError as exc:
+            # Only a damaged database gets here. One bad row must not block the inbox, and
+            # the log names the row, not what is in it.
+            LOGGER.error(
+                "skipped a damaged message",
+                extra={
+                    "event": "message_damaged",
+                    "outcome": type(exc).__name__,
+                    "resource_id": str(row.id),
+                },
+            )
     return InboxResponse(messages=messages, next_cursor=next_cursor)
 
 

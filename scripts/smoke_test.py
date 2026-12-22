@@ -402,6 +402,17 @@ def check_messaging(checks: Checks, relay: Relay, devices: Devices) -> None:
     check_listen(checks, relay, devices, text=f"live {devices.suffix}")
 
 
+def ticket_in_url_is_worthless(relay: Relay, token: str | None) -> tuple[bool, str]:
+    """It opens nothing, and nobody who finds the URL in a log can use the ticket either."""
+    ticket = relay.ticket_for(token)
+    refused, detail = refused_before_upgrade(f"{relay.ws_url}?ticket={ticket}", origin=relay.origin)
+    if not refused:
+        return refused, detail
+    with relay.connect() as websocket:
+        websocket.send(json.dumps({"type": "auth", "ticket": ticket}))
+        return closed_by_policy(websocket)
+
+
 def check_live_delivery(checks: Checks, relay: Relay, devices: Devices, text: str) -> Any:
     """WebSocket refusals, a refused send, then a message sent while Bob listens.
 
@@ -413,10 +424,8 @@ def check_live_delivery(checks: Checks, relay: Relay, devices: Devices, text: st
         *refused_before_upgrade(relay.ws_url, origin=Origin("https://evil.example")),
     )
     checks.check(
-        "WebSocket ticket in the URL is refused",
-        *refused_before_upgrade(
-            f"{relay.ws_url}?ticket={relay.ticket_for(bob.bearer_token)}", origin=relay.origin
-        ),
+        "WebSocket ticket in the URL is refused and used up",
+        *ticket_in_url_is_worthless(relay, bob.bearer_token),
     )
 
     def refused_and_dropped() -> str:
