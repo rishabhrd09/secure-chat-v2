@@ -166,7 +166,7 @@ echo | /opt/homebrew/opt/openssl@3/bin/openssl s_client -connect yourname.duckdn
 
 It should show `TLSv1.3` and `X25519MLKEM768`.
 
-With `--request-timeout 30`, the smoke test also checks that a request that never ends is cut off, and that an idle WebSocket is not (about 40 s more).
+With `--request-timeout 30`, the smoke test also checks that a request that never ends and an answer that nobody reads are cut off, and that an idle WebSocket is not (about 40 s more).
 
 ## Step 7: use it
 
