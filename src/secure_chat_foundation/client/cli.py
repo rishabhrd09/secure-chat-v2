@@ -12,7 +12,7 @@ import shutil
 import sys
 from collections import Counter
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -40,6 +40,7 @@ from .api_client import (
     RelayRefused,
     RelayUnavailable,
 )
+from .listen import listen
 from .store import LocalState, QuarantineRecord, StateFile, state_not_found
 from .terminal import format_message, printable
 
@@ -128,6 +129,9 @@ def build_parser() -> argparse.ArgumentParser:
     subparsers.add_parser(
         "sync", help="download, decrypt, display, and acknowledge messages"
     ).set_defaults(run=_run_sync)
+    subparsers.add_parser(
+        "listen", help="like sync, then show new messages as they arrive (Ctrl-C stops)"
+    ).set_defaults(run=_run_listen)
     subparsers.add_parser(
         "quarantine", help="list rejected messages (no content is kept)"
     ).set_defaults(run=_run_quarantine)
@@ -224,6 +228,22 @@ def _run_sync(args: argparse.Namespace) -> None:
         report = sync_messages(state, store)
     if not (report.delivered or report.quarantined or report.held or report.duplicates):
         print("inbox is empty")
+
+
+def _run_listen(args: argparse.Namespace) -> None:
+    store = _state_file(args)
+
+    def sync() -> None:
+        # The state is locked only meanwhile, so `send` works in another terminal.
+        with store.opened() as state:
+            while sync_messages(state, store).more_pending:
+                pass
+
+    with store.opened() as state:
+        relay = relay_for(state)
+    print("showing messages as they arrive; press Ctrl-C to stop")
+    with suppress(KeyboardInterrupt):
+        listen(relay, sync)
 
 
 def _run_quarantine(args: argparse.Namespace) -> None:

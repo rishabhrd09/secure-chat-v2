@@ -138,7 +138,7 @@ def test_a_passphrase_typed_out_of_habit_is_not_sent(make_device, command, monke
 
 def test_nobody_types_a_passphrase_for_a_file_that_is_not_there(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(cli, "read_passphrase", lambda **_: pytest.fail("asked in vain"))
-    for command in (["status"], ["send", "bob-device"]):
+    for command in (["status"], ["send", "bob-device"], ["listen"]):
         error = _fails(capsys, cli.main, ["--state", str(tmp_path / "none.json"), *command])
         assert "state file not found" in error and "change to the folder" in error
 
@@ -186,6 +186,27 @@ def test_an_interrupt_ends_a_command_quietly(make_device, command, monkeypatch):
     assert stopped.value.code == 130
 
 
+def test_listen_is_a_sync_that_stays(make_device, command, monkeypatch, capsys):
+    alice, bob = make_device("alice-device"), make_device("bob-device")
+    alice.send(bob, "waiting")
+
+    def one_hint_then_ctrl_c(relay, sync):
+        assert relay.bearer_token == bob.state.bearer_token
+        sync()
+        # The state is free in between: a `send` from another terminal gets through.
+        command(bob, "send", "alice-device", "got it")
+        alice.send(bob, "live")
+        sync()
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(cli, "listen", one_hint_then_ctrl_c)
+    command(bob, "listen")
+    shown = capsys.readouterr().out
+    assert "press Ctrl-C to stop" in shown
+    assert "<alice-device> waiting" in shown and "<alice-device> live" in shown
+    assert "inbox is empty" not in shown
+
+
 @pytest.mark.parametrize("relay_settings", [{"inbox_page_bytes": 1}])  # one message a page
 def test_a_very_long_inbox_takes_several_syncs(make_device, command, monkeypatch, capsys):
     alice, bob = make_device("alice-device"), make_device("bob-device")
@@ -197,7 +218,9 @@ def test_a_very_long_inbox_takes_several_syncs(make_device, command, monkeypatch
     shown = capsys.readouterr().out
     assert "message 1" in shown and "message 2" not in shown
     assert "more messages are waiting; run sync again" in shown
-    command(bob, "sync")
+    # `listen` goes on by itself.
+    monkeypatch.setattr(cli, "listen", lambda _relay, sync: sync())
+    command(bob, "listen")
     assert "message 3" in capsys.readouterr().out
 
 
