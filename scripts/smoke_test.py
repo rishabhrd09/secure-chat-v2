@@ -32,7 +32,7 @@ import time
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, TypeVar
+from typing import Any
 from urllib.parse import urlsplit
 
 import httpx
@@ -53,7 +53,6 @@ OVERSIZED_CIPHERTEXT = 129 * 1024
 # Generous on purpose: the checks are about how the relay answers, not how fast a socket
 # opens, and the rehearsal once saw one connection stall for 10 s before reaching Caddy.
 OPEN_TIMEOUT_SECONDS = 30
-T = TypeVar("T")
 
 
 class Checks:
@@ -122,18 +121,6 @@ def register_raw(http: httpx.Client, base: str, **kwargs: Any) -> httpx.Response
     if wait_out_rate_limit(response):
         response = http.post(f"{base}/v1/devices/register", **kwargs)
     return response
-
-
-def retry_rate_limited(action: Callable[[], T]) -> T:
-    """The CLI raises on 429; wait once and retry."""
-    try:
-        return action()
-    except RuntimeError as exc:
-        if "(429)" not in str(exc):
-            raise
-        print("  (registration rate limit reached; waiting a minute)")
-        time.sleep(61)
-        return action()
 
 
 def refused_before_upgrade(url: str, *, origin: Origin) -> tuple[bool, str]:
@@ -307,14 +294,8 @@ def check_registration(checks: Checks, relay: Relay, devices: Devices) -> bool:
 
     def register_cli_devices() -> str:
         with quiet():
-            retry_rate_limited(
-                lambda: cli.register(
-                    alice, devices.alice_store, base, invite_token=invite, http=http
-                )
-            )
-            retry_rate_limited(
-                lambda: cli.register(bob, devices.bob_store, base, invite_token=invite, http=http)
-            )
+            cli.register(alice, devices.alice_store, base, invite_token=invite, http=http)
+            cli.register(bob, devices.bob_store, base, invite_token=invite, http=http)
         return f"{alice.identity.device_id}, {bob.identity.device_id}"
 
     checks.attempt("two devices register through the CLI", register_cli_devices)

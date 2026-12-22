@@ -12,10 +12,7 @@ from secure_chat_foundation.client.api_client import (
 )
 from secure_chat_foundation.client.store import StateFile
 
-from relay_helpers import INVITE
-
-RELAY_URL = "http://testserver"
-PASSPHRASE = "correct horse battery staple"
+from relay_helpers import INVITE, PASSPHRASE, RELAY_URL
 
 
 @pytest.mark.parametrize(

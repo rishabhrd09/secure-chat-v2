@@ -15,8 +15,12 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 import tempfile
-from contextlib import suppress
+import time
+import unicodedata
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -29,8 +33,22 @@ from secure_chat_foundation.crypto.encoding import EncodingError, b64decode, b64
 from secure_chat_foundation.crypto.identity import IdentityKeyPair, PublicBundle
 from secure_chat_foundation.crypto.session import EncryptedEnvelope, SessionState
 
+if sys.platform == "win32":
+    import msvcrt
+
+    def _try_lock(descriptor: int) -> None:
+        msvcrt.locking(descriptor, msvcrt.LK_NBLCK, 1)
+else:
+    import fcntl
+
+    def _try_lock(descriptor: int) -> None:
+        fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+
 MAX_PROCESSED_KEYS = 2000
 MAX_QUARANTINE_RECORDS = 500
+# How long a command waits for another one to finish with the state file.
+LOCK_TIMEOUT_SECONDS = 10.0
 
 
 @dataclass(frozen=True)
@@ -78,7 +96,7 @@ def _optional_str(value: Any) -> str | None:
 class LocalState:
     identity: IdentityKeyPair
     server_url: str | None = None
-    bearer_token: str | None = None
+    bearer_token: str | None = field(default=None, repr=False)
     pinned_peers: dict[str, PublicBundle] = field(default_factory=dict)
     sessions: dict[str, SessionState] = field(default_factory=dict)
     active_session_by_peer: dict[str, str] = field(default_factory=dict)
@@ -154,9 +172,8 @@ class LocalState:
         return message_key in self.processed_message_keys
 
     def remember_processed(self, message_key: str) -> None:
-        if message_key not in self.processed_message_keys:
-            self.processed_message_keys.append(message_key)
-        self.processed_message_keys = self.processed_message_keys[-MAX_PROCESSED_KEYS:]
+        self.processed_message_keys.append(message_key)
+        del self.processed_message_keys[:-MAX_PROCESSED_KEYS]
 
     def add_quarantine(self, record: QuarantineRecord) -> None:
         if any(existing.envelope_sha256 == record.envelope_sha256 for existing in self.quarantine):
@@ -177,7 +194,11 @@ class StateLocked(ValueError):
 
 
 class StateFormatError(ValueError):
-    """The state file is not a valid encrypted v2 state file."""
+    """The state file is not a valid encrypted state file."""
+
+
+class StateBusy(RuntimeError):
+    """Another command is using the state file."""
 
 
 # Bounds checked before any derivation, so a planted file cannot demand
@@ -231,8 +252,11 @@ def check_passphrase(passphrase: str) -> None:
 
 
 def derive_state_key(passphrase: str, salt: bytes, kdf: KdfParams) -> bytes:
+    # The same accented letter can arrive as one code point or as two, depending on the
+    # keyboard; NIST SP 800-63B asks for this normalisation, so both open the file.
+    normalised = unicodedata.normalize("NFKC", passphrase)
     return hash_secret_raw(
-        secret=passphrase.encode("utf-8"),
+        secret=normalised.encode("utf-8"),
         salt=salt,
         time_cost=kdf.time_cost,
         memory_cost=kdf.memory_cost_kib,
@@ -253,21 +277,50 @@ class StateFile:
         self._key: bytes | None = None
 
     def create(self, device_id: str) -> LocalState:
-        if self.path.exists():
-            raise FileExistsError(f"state file already exists: {self.path}")
         check_passphrase(self._passphrase)
-        state = LocalState(identity=IdentityKeyPair.generate(device_id))
-        self._new_key()
-        self.save(state)
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        with self._exclusive():
+            if self.path.exists():
+                raise FileExistsError(f"state file already exists: {self.path}")
+            state = LocalState(identity=IdentityKeyPair.generate(device_id))
+            self._salt = os.urandom(SALT_BYTES)
+            self._key = derive_state_key(self._passphrase, self._salt, self._kdf)
+            self.save(state)
         return state
+
+    @contextmanager
+    def opened(self) -> Iterator[LocalState]:
+        """The state, with every other command kept out until the end of the block.
+
+        A command rewrites the whole file, so two at once would undo each other's changes:
+        a session accepted by one could vanish when the other saves.
+        """
+        if not self.path.exists():
+            raise state_not_found(self.path)
+        with self._exclusive():
+            yield self.load()
+
+    @contextmanager
+    def _exclusive(self) -> Iterator[None]:
+        # A file of its own, because saving replaces the state file. The operating system
+        # drops the lock when the process ends, whatever ended it.
+        name = self.path.with_name(self.path.name + ".lock")
+        with open(os.open(name, os.O_RDWR | os.O_CREAT, 0o600), "rb") as lock:
+            deadline = time.monotonic() + LOCK_TIMEOUT_SECONDS
+            while True:
+                try:
+                    _try_lock(lock.fileno())
+                    break
+                except (BlockingIOError, PermissionError) as exc:  # Windows raises the second
+                    if time.monotonic() >= deadline:
+                        raise StateBusy(
+                            f"another command is using {self.path}; try again when it is done"
+                        ) from exc
+                    time.sleep(0.05)
+            yield
 
     def load(self) -> LocalState:
         document = _read_document(self.path)
-        if "format" not in document and "identity" in document:
-            raise StateFormatError(
-                f"{self.path} is an unencrypted v1 state file; encrypt it with: "
-                f"secure-chat-client --state {self.path} migrate-state"
-            )
         header = _validated_header(document)
         kdf = KdfParams.from_dict(header["kdf"])
         salt = _decode(header["salt_b64"], "salt_b64", SALT_BYTES)
@@ -307,33 +360,19 @@ class StateFile:
         }
         _atomic_write(self.path, json.dumps(document, indent=2, sort_keys=True) + "\n")
 
-    def _new_key(self) -> None:
-        self._salt = os.urandom(SALT_BYTES)
-        self._key = derive_state_key(self._passphrase, self._salt, self._kdf)
 
-
-def migrate_plaintext_state(
-    path: Path, passphrase: str, *, kdf: KdfParams = DEFAULT_KDF
-) -> LocalState:
-    """Encrypt a v1 plaintext state file in place (atomic replace)."""
-    document = _read_document(Path(path))
-    if "format" in document:
-        raise StateFormatError(f"{path} is already an encrypted state file")
-    check_passphrase(passphrase)
-    state = LocalState.from_dict(document)
-    store = StateFile(Path(path), passphrase, kdf=kdf)
-    store._new_key()
-    store.save(state)
-    return state
+def state_not_found(path: Path) -> FileNotFoundError:
+    return FileNotFoundError(
+        f"state file not found: {path}; run the init command first, or change to the folder "
+        "where you ran it"
+    )
 
 
 def _read_document(path: Path) -> dict[str, Any]:
     try:
         value = json.loads(path.read_text(encoding="utf-8"))
     except FileNotFoundError as exc:
-        raise FileNotFoundError(
-            f"state file not found: {path}; run the init command first"
-        ) from exc
+        raise state_not_found(path) from exc
     except json.JSONDecodeError as exc:
         raise StateFormatError(f"{path} is not valid JSON") from exc
     if not isinstance(value, dict):
@@ -374,18 +413,15 @@ def _aad(header: dict[str, Any]) -> bytes:
 
 
 def _atomic_write(path: Path, text: str) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
+    # mkstemp creates the file readable and writable by its owner only (0600), and it
+    # keeps that mode when it takes the place of the old one.
     fd, temporary_name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", text=True)
     temporary = Path(temporary_name)
     try:
-        os.fchmod(fd, 0o600)
         with os.fdopen(fd, "w", encoding="utf-8") as handle:
             handle.write(text)
             handle.flush()
             os.fsync(handle.fileno())
         os.replace(temporary, path)
-        with suppress(OSError):
-            path.chmod(0o600)
     finally:
-        if temporary.exists():
-            temporary.unlink(missing_ok=True)
+        temporary.unlink(missing_ok=True)

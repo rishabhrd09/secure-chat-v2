@@ -12,6 +12,7 @@ build/
 *.sqlite3
 .local-state/
 .secure-chat*.json
+*.json.lock
 alice.json
 bob.json
 tls_lab/pki/out/

@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import re
+import sys
+import time
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -12,7 +15,14 @@ from secure_chat_foundation.crypto.session import EncryptedEnvelope
 from secure_chat_foundation.dispositions import Disposition, RejectReason
 from secure_chat_foundation.wire import INVITE_TOKEN_HEADER, LOOPBACK_HOSTS
 
+from .terminal import printable
+
 REQUEST_TIMEOUT_SECONDS = 10
+# How often to wait when the relay limits the rate, and the longest wait to accept from it.
+MAX_PAUSES = 3
+MAX_PAUSE_SECONDS = 120
+# An error text from the relay is shown to the user; more than this is not an explanation.
+MAX_DETAIL_CHARS = 300
 
 
 class DeviceRevoked(RuntimeError):
@@ -23,6 +33,10 @@ class InviteRequired(RuntimeError):
     """The relay is invite-only and refused the registration (HTTP 403)."""
 
 
+class RelayUnavailable(RuntimeError):
+    """No connection, or the relay cannot take the request now. Trying later can help."""
+
+
 # Answers that will not change if the same request is sent again.
 PERMANENT_REFUSALS = frozenset({400, 404, 409, 413, 422})
 
@@ -30,7 +44,7 @@ PERMANENT_REFUSALS = frozenset({400, 404, 409, 413, 422})
 class RelayRefused(RuntimeError):
     """The relay refused a request for good (malformed, too large, conflicting).
 
-    Retrying cannot help, unlike a network error, a 5xx or a 429.
+    Trying again cannot help, unlike with RelayUnavailable.
     """
 
     def __init__(self, status_code: int, detail: str) -> None:
@@ -74,57 +88,28 @@ class RelayClient:
         self.bearer_token = bearer_token
         self._http = http if http is not None else httpx.Client(timeout=REQUEST_TIMEOUT_SECONDS)
 
-    def _headers(self) -> dict[str, str]:
-        if not self.bearer_token:
-            return {}
-        return {"Authorization": f"Bearer {self.bearer_token}"}
-
     def register(self, bundle: PublicBundle, *, invite_token: str | None = None) -> str:
         headers = {INVITE_TOKEN_HEADER: invite_token} if invite_token else {}
-        response = self._http.post(
-            f"{self.server_url}/v1/devices/register",
-            headers=headers,
-            json=bundle.as_dict(),
+        response = self._send(
+            "POST", "/v1/devices/register", headers=headers, json=bundle.as_dict()
         )
         if response.status_code == 403:
             raise InviteRequired(f"registration refused: {_detail(response)}")
-        _raise(response)
-        return str(response.json()["bearer_token"])
+        return str(_answer(response)["bearer_token"])
 
     def get_bundle(self, device_id: str) -> PublicBundle:
-        response = self._http.get(
-            f"{self.server_url}/v1/devices/{device_id}/bundle",
-            headers=self._headers(),
-        )
-        _raise(response)
-        return PublicBundle.from_dict(dict(response.json()))
+        return PublicBundle.from_dict(_answer(self._send("GET", f"/v1/devices/{device_id}/bundle")))
 
     def revoke_self(self, reason: str) -> dict[str, Any]:
-        response = self._http.post(
-            f"{self.server_url}/v1/devices/me/revoke",
-            headers=self._headers(),
-            json={"reason": reason},
-        )
-        _raise(response)
-        return dict(response.json())
+        return _answer(self._send("POST", "/v1/devices/me/revoke", json={"reason": reason}))
 
     def send(self, envelope: EncryptedEnvelope) -> dict[str, Any]:
-        response = self._http.post(
-            f"{self.server_url}/v1/messages",
-            headers=self._headers(),
-            json=envelope.as_dict(),
-        )
-        _raise(response)
-        return dict(response.json())
+        return _answer(self._send("POST", "/v1/messages", json=envelope.as_dict()))
 
     def inbox(self, *, cursor: int = 0, limit: int = 100) -> dict[str, Any]:
-        response = self._http.get(
-            f"{self.server_url}/v1/messages/inbox",
-            headers=self._headers(),
-            params={"cursor": cursor, "limit": limit},
+        return _answer(
+            self._send("GET", "/v1/messages/inbox", params={"cursor": cursor, "limit": limit})
         )
-        _raise(response)
-        return dict(response.json())
 
     def ack(
         self,
@@ -136,29 +121,70 @@ class RelayClient:
         body: dict[str, str] = {"disposition": disposition}
         if reason is not None:
             body["reason"] = reason
-        response = self._http.post(
-            f"{self.server_url}/v1/messages/{server_message_id}/ack",
-            headers=self._headers(),
-            json=body,
-        )
-        _raise(response)
+        _answer(self._send("POST", f"/v1/messages/{server_message_id}/ack", json=body))
+
+    def _send(
+        self, method: str, path: str, *, headers: dict[str, str] | None = None, **content: Any
+    ) -> httpx.Response:
+        """One request. When the relay limits the rate, wait as long as it asks, then repeat."""
+        if self.bearer_token:
+            headers = {"Authorization": f"Bearer {self.bearer_token}"}
+        for _pause in range(MAX_PAUSES):
+            response = self._send_once(method, path, headers=headers, **content)
+            seconds = _requested_pause(response)
+            if seconds is None:
+                return response
+            print(f"the relay limits the rate; going on in {seconds} s", file=sys.stderr)
+            time.sleep(seconds)
+        return self._send_once(method, path, headers=headers, **content)
+
+    def _send_once(self, method: str, path: str, **content: Any) -> httpx.Response:
+        try:
+            return self._http.request(method, f"{self.server_url}{path}", **content)
+        except (httpx.HTTPError, httpx.InvalidURL) as exc:
+            raise RelayUnavailable(
+                f"cannot reach the relay at {self.server_url}: {str(exc) or type(exc).__name__}"
+            ) from exc
 
 
-def _raise(response: httpx.Response) -> None:
-    if response.status_code == 410:
-        raise DeviceRevoked(f"relay reports the device has been revoked: {_detail(response)}")
-    if response.status_code in PERMANENT_REFUSALS:
-        raise RelayRefused(response.status_code, _detail(response))
-    try:
-        response.raise_for_status()
-    except httpx.HTTPStatusError as exc:
+def _requested_pause(response: httpx.Response) -> int | None:
+    """The seconds a 429 asks us to wait, or None when there is no reason to wait."""
+    asked = response.headers.get("Retry-After", "")
+    if response.status_code != 429 or not re.fullmatch("[0-9]{1,3}", asked):
+        return None
+    return int(asked) if int(asked) <= MAX_PAUSE_SECONDS else None
+
+
+def _answer(response: httpx.Response) -> dict[str, Any]:
+    """The JSON object of a successful answer; anything else is an error worth explaining."""
+    status, detail = response.status_code, _detail(response)
+    if status == 401:
         raise RuntimeError(
-            f"relay request failed ({response.status_code}): {_detail(response)}"
-        ) from exc
+            "the relay no longer accepts this device (401): it was revoked, or the relay "
+            "was set up again"
+        )
+    if status == 410:
+        raise DeviceRevoked(f"relay reports the device has been revoked: {detail}")
+    if status in PERMANENT_REFUSALS:
+        raise RelayRefused(status, detail)
+    if status == 429 or status >= 500:
+        raise RelayUnavailable(f"the relay cannot take this now ({status}): {detail}")
+    try:
+        body = response.json()
+    except ValueError:
+        body = None
+    if not response.is_success or not isinstance(body, dict):
+        raise RuntimeError(
+            "this does not look like a secure-chat relay; check its address. "
+            f"It answered ({status}): {detail}"
+        )
+    return body
 
 
 def _detail(response: httpx.Response) -> str:
+    """The relay's own explanation, safe to print."""
     try:
-        return str(response.json().get("detail", response.text))
-    except ValueError:
-        return response.text
+        detail = str(response.json()["detail"])
+    except (ValueError, KeyError, TypeError):
+        detail = response.text
+    return printable(detail[:MAX_DETAIL_CHARS]) or "no explanation"
