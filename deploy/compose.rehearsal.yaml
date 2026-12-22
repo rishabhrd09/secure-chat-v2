@@ -2,14 +2,17 @@
 #
 # Same images, networks, roles and hardening as production. Only the edge
 # differs: Caddy signs certificates with its own local CA instead of Let's
-# Encrypt, and its ports listen on 127.0.0.1 only. The smoke-test container
-# reaches Caddy under a production-like hostname over the Docker network.
+# Encrypt, its ports listen on 127.0.0.1 only, and a request gets 5 s instead
+# of 30, so that the smoke test can watch a slow one being cut off. The
+# smoke-test container reaches Caddy under a production-like hostname over the
+# Docker network.
 services:
   caddy:
     environment:
       # Caddy's own CA, without trying to install it into the container's trust store.
       CADDY_EXTRA_GLOBAL_OPTIONS: "local_certs\nskip_install_trust"
       CADDY_SITE_ADDRESSES: "chat.rehearsal.test, localhost"
+      CADDY_REQUEST_TIMEOUT: 5s
     ports: !override
       - "127.0.0.1:8080:80"
       - "127.0.0.1:8443:443"
@@ -30,6 +33,7 @@ services:
     command:
       - --url=https://chat.rehearsal.test
       - --invite-token-file=/run/secrets/invite_token
+      - --request-timeout=5
     environment:
       # Trust Caddy's local CA, exactly as a client would trust a private CA. Only the
       # public root certificate is mounted; Caddy's data volume holds the CA's key.
