@@ -125,7 +125,7 @@ The relay also runs the purge itself every hour. In development it migrates on s
 
 ## Deploying
 
-[`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md) takes the relay to `https://yourname.duckdns.org` on AWS in seven steps, at about US$20 a month. It covers costs, the runbook (deploy, rotate, revoke, backup and restore, incident response) and teardown. Rehearse the whole stack locally first with `./deploy/rehearse.sh`.
+[`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md) takes the relay to `https://yourname.duckdns.org` on AWS in seven steps, at about US$15 a month. It covers costs, the runbook (deploy, rotate, revoke, backup and restore, incident response) and teardown. Rehearse the whole stack locally first with `./deploy/rehearse.sh`.
 
 ## Optional TLS 1.3 / mTLS lab
 

@@ -35,11 +35,11 @@ flowchart TB
 
 | Layer | What it does | Where |
 |---|---|---|
-| Edge | Caddy terminates TLS 1.3 only, prefers the hybrid post-quantum group X25519MLKEM768, sends HSTS, caps bodies at 256 KB, proxies WebSockets, and drops the invite-token header from its logs | `deploy/Caddyfile` |
+| Edge | Caddy terminates TLS 1.3 only, prefers the hybrid post-quantum group X25519MLKEM768, sends HSTS, caps bodies at 256 KB and requests at 30 seconds, proxies WebSockets, and keeps the invite token and URL parameters out of its logs | `deploy/Caddyfile` |
 | Relay | The FastAPI relay in production mode. It refuses to start with unsafe settings, connects to Postgres as a role that cannot change the schema, and has no route to the internet | `deploy/compose.yaml` |
 | Database | PostgreSQL 17 on an internal network, with two roles: the schema owner (migrations only) and the relay (rows only) | `deploy/postgres/initdb/10-roles.sh` |
 | Host | IMDSv2 with hop limit 1 (containers cannot use the instance role), daily security updates, no SSH | `deploy/terraform/compute.tf` |
-| AWS | Private VPC with 80/443 only, one KMS key for S3, SSM and ECR, a least-privilege instance role, and flow logs | `deploy/terraform/` |
+| AWS | Private VPC with 80/443 only, one KMS key for S3, SSM and ECR, a least-privilege instance role, flow logs, and emails when something fails | `deploy/terraform/` |
 | Secrets | Generated on the instance at first boot and stored in SSM. The database passwords never pass through Terraform state, user-data, CI or your laptop; the invite token is the one you fetch, to hand it out | `deploy/bin/secure-chat-secrets` |
 | Operations | Deploy, nightly verified backups to S3, restore, operator commands | `deploy/bin/`, `deploy/systemd/` |
 
@@ -49,22 +49,22 @@ These are approximate on-demand prices for `ap-south-1` before tax. Check the [A
 
 | Item | About |
 |---|---|
-| EC2 `t4g.small` (2 vCPU, 2 GiB), standard CPU credits | US$12 a month |
+| EC2 `t4g.small` (2 vCPU, 2 GiB), standard CPU credits | US$8 a month |
 | Public IPv4 address (the Elastic IP; charged even while the instance is stopped) | US$3.60 a month |
 | 20 GB encrypted gp3 volume | US$2 a month |
 | KMS key | US$1 a month |
-| S3, flow logs, requests, ECR storage | under US$1 a month |
-| **Total** | **about US$20 a month** |
+| S3, flow logs, requests, ECR storage, one alarm, emails | under US$1 a month |
+| **Total** | **about US$15 a month** |
 
 Guardrails:
-- Set `budget_alert_email` in `terraform.tfvars` and AWS Budgets emails you at 80% of the monthly budget.
+- AWS emails `alert_email` when 80% of the monthly budget is spent. The budget is US$30, and the stack needs about US$18 with 18% GST, so that email means something is wrong.
 - Standard CPU credits mean a traffic flood slows the relay down; it does not raise the bill.
 - `terraform destroy` stops all charges (see [Tearing down](#tearing-down)).
 - New AWS accounts may have free-tier credits. Check the Billing console.
 
 ## Before you start (once)
 
-1. **AWS account.** Create one, turn on MFA for the root user, and stop using root afterwards. For daily work, create an administrator in IAM Identity Center and sign in with `aws configure sso`. Use an account that runs nothing else: the instance role can read any SSM parameter in the account (see [Security notes](#security-notes)).
+1. **AWS account.** Create one, turn on MFA for the root user, and stop using root afterwards. For daily work, create an administrator in IAM Identity Center and sign in with `aws configure sso`. Use an account that runs nothing else, so that a mistake or a break-in here reaches nothing else.
 2. **Tools.**
    ```bash
    brew install awscli
@@ -95,12 +95,14 @@ The first apply creates everything except the instance: the network, the bucket,
 
 ```bash
 cd deploy/terraform
-cp terraform.tfvars.example terraform.tfvars    # set domain = "yourname.duckdns.org"
+cp terraform.tfvars.example terraform.tfvars    # set domain and alert_email
 terraform init
-terraform plan -out plan.tfplan                 # read it: about 40 resources, no instance yet
+terraform plan -out plan.tfplan                 # read it: about 45 resources, no instance yet
 terraform apply plan.tfplan
 terraform output elastic_ip
 ```
+
+AWS now sends an email titled "Subscription Confirmation" to `alert_email`. Click its link. Until you do, no alert can reach you, and after two days the link expires.
 
 ## Step 3: point DuckDNS at the Elastic IP
 
@@ -164,6 +166,8 @@ echo | /opt/homebrew/opt/openssl@3/bin/openssl s_client -connect yourname.duckdn
 
 It should show `TLSv1.3` and `X25519MLKEM768`.
 
+With `--request-timeout 30`, the smoke test also checks that a request that never ends is cut off, and that an idle WebSocket is not (about 40 s more).
+
 ## Step 7: use it
 
 With `SECURE_CHAT_INVITE_TOKEN` exported as above:
@@ -187,7 +191,7 @@ Build and push a new image (step 4), update `relay_image`, run `terraform apply`
 eval "$(terraform output -raw deploy_command)"
 ```
 
-The host syncs the stack files from S3, pulls the image by digest, backs up the database, runs migrations as the schema owner, and recreates only the containers that changed. Changes to `compose.yaml`, the Caddyfile or the scripts ship the same way.
+The host syncs the stack files from S3, pulls the image by digest, backs up the database, runs migrations as the schema owner, and recreates only the containers that changed. If the backup fails, the deploy stops there and changes nothing. Changes to `compose.yaml`, the Caddyfile or the scripts ship the same way.
 
 To roll back a release that did not change the schema, set the previous digest, run `terraform apply`, and deploy.
 
@@ -243,7 +247,7 @@ sudo secure-chat-restore                                         # restore the n
 sudo secure-chat-restore secure_chat-20261014T213000Z.dump       # or a specific one
 ```
 
-A restore stops Caddy and the relay, replays the dump in one transaction as the schema owner (never the superuser), runs migrations and starts everything again. Devices registered after the backup must register again. After a suspected compromise, always name a backup from before it: the host cannot alter old backups, but it could have added new ones. Once a month, run `./deploy/rehearse.sh`, which includes a restore drill, or restore a real backup on a scratch stack.
+A restore stops Caddy and the relay, replays the dump in one transaction as the schema owner (never the superuser), runs migrations and starts everything again. Devices registered after the backup must register again. Devices that are revoked now stay revoked, even if the backup is older: the script names them, and revokes them again before the relay starts. After a suspected compromise, always name a backup from before it: the host cannot alter old backups, but it could have added new ones. Once a month, run `./deploy/rehearse.sh`, which includes a restore drill, or restore a real backup on a scratch stack.
 
 ### Logs
 
@@ -254,6 +258,53 @@ cd /opt/secure-chat/stack && sudo docker compose --env-file release.env logs --s
 ```
 
 The relay writes one JSON object per line: access lines with route, status, duration, client IP and request ID; `audit` lines for security decisions (registrations, refused invites, revocations, denied acknowledgements); and WebSocket refusals with a reason. Caddy's access log carries the same `X-Request-ID`. Logs rotate at 10 MB × 5 per container. Shipping them to a SIEM is Phase 3.
+
+### Alerts
+
+AWS emails `alert_email` when:
+- the server fails its status checks, or reports nothing, for five minutes. A second email says when it is back. You may get this pair right after the launch, before the first report arrives;
+- the nightly backup fails, or the stack does not start after a reboot;
+- 80% of the monthly budget is spent.
+
+Try both ways once, after the first deploy. On the host:
+
+```bash
+sudo systemctl start secure-chat-alert@test.service
+```
+
+On your laptop:
+
+```bash
+aws cloudwatch set-alarm-state --region ap-south-1 --alarm-name secure-chat-server-down \
+  --state-value ALARM --state-reason "a test"
+```
+
+Nothing reads the logs for you yet, and nothing looks at the relay from outside: if the server runs but the site does not answer, no email comes. An uptime monitor that fetches `https://yourname.duckdns.org/readyz` closes that gap.
+
+### Check the AWS permissions once
+
+`rehearse.sh` cannot show what only AWS enforces. After the first deploy, on your laptop:
+
+```bash
+ACCOUNT=$(aws sts get-caller-identity --query Account --output text)
+for parameter in secure-chat/invite_token another/secret; do
+  aws iam simulate-principal-policy --policy-source-arn "arn:aws:iam::$ACCOUNT:role/secure-chat-relay" \
+    --action-names ssm:GetParameter --resource-arns "arn:aws:ssm:ap-south-1:$ACCOUNT:parameter/$parameter" \
+    --query 'EvaluationResults[0].EvalDecision' --output text
+done
+```
+
+It should print `allowed` and then `explicitDeny`: the server can read its own secrets and no others. Then check on the host that it cannot replace or delete a backup:
+
+```bash
+. /opt/secure-chat/stack/release.env; BUCKET=${BACKUP_URI#s3://}; BUCKET=${BUCKET%%/*}
+KEY=backups/$(aws s3 ls "$BACKUP_URI/" | awk '{ print $4 }' | tail -n 1)
+aws s3api put-object --bucket "$BUCKET" --key "$KEY" --body /etc/hostname
+aws s3api put-object --bucket "$BUCKET" --key "$KEY" --body /etc/hostname --if-none-match '*'
+aws s3api delete-object --bucket "$BUCKET" --key "$KEY"
+```
+
+All three must fail: `AccessDenied`, `PreconditionFailed`, `AccessDenied`. If one works, the bucket is versioned, so the original is still there.
 
 ### Patching
 
@@ -272,10 +323,15 @@ cd /opt/secure-chat/stack && sudo docker compose --env-file release.env exec --u
 ### If you suspect the host is compromised
 
 1. **Contain.** Stop the public service with `cd /opt/secure-chat/stack && sudo docker compose --env-file release.env stop caddy`, or remove the security group's ingress rules in the console.
-2. **Preserve evidence.** Snapshot the volume (`aws ec2 create-snapshot`), and copy the logs and `/var/log` off the host.
-3. **Rotate.** Rotate the invite token. Delete the database parameters so new ones are generated. Revoke devices that may be affected. Device tokens are stored only as hashes, so a database copy does not reveal them.
+2. **Preserve evidence.** Snapshot the volume (`aws ec2 create-snapshot`), and copy the logs and `/var/log` off the host. Save the list of devices, because step 5 needs it:
+   ```bash
+   cd /opt/secure-chat/stack && sudo docker compose --env-file release.env exec --user postgres postgres \
+     psql --dbname=secure_chat --command='SELECT id, created_at, revoked_at, revoked_reason FROM devices ORDER BY created_at'
+   ```
+3. **Rotate.** Rotate the invite token. Delete the database parameters so new ones are generated. Device tokens are stored only as hashes, so a database copy does not reveal them.
 4. **Rebuild.** Replace the instance from known-good code and image digests, then restore a backup taken before the compromise, by name: `sudo secure-chat-restore secure_chat-<timestamp>.dump`.
-5. **Tell users** what was exposed. Message content was never on the server; routing metadata and queued ciphertext were.
+5. **Revoke.** The new host has never seen the old database, so a device that was revoked after that backup is active again. Revoke every such device, and every device that may be affected.
+6. **Tell users** what was exposed. Message content was never on the server; routing metadata and queued ciphertext were.
 
 ## Tearing down
 
@@ -301,6 +357,8 @@ The SSM parameters were created by the instance, not by Terraform, so `destroy` 
 | Registration returns 403 | Missing or wrong invite token | `echo ${#SECURE_CHAT_INVITE_TOKEN}` (64), run the invite token command again |
 | `start-session` fails | Session Manager plugin missing, or the instance is not registered yet | `brew install --cask session-manager-plugin`; wait a minute after launch |
 | Image pull `denied` | Private GHCR package, or the digest is not in the ECR repository | Make the package public, or push to the Terraform-created ECR repository |
+| A deploy stops at the backup | PostgreSQL does not start, or the disk is full. Nothing was changed | `docker compose logs postgres`; `df -h`. If the very first deploy broke off halfway and nobody has used the relay, `docker compose down --volumes` deletes the half-made database |
+| No alert email arrives | The subscription was not confirmed in time | `aws sns list-subscriptions --region ap-south-1` says `PendingConfirmation`; `terraform apply -replace='aws_sns_topic_subscription.operator[0]'` sends a new link |
 
 ## Security notes
 
@@ -308,7 +366,7 @@ What this deployment adds, and what it does not change, is in the [threat model]
 
 Known residual risks:
 - **One host.** There is no high availability, and a root compromise of the host compromises the relay. It still does not expose message plaintext or client keys.
-- **Account-wide SSM read.** The AWS-managed Session Manager policy lets the instance read any SSM parameter in the account. That is why this stack needs an account of its own.
+- **Many connections at once.** Nothing limits connections per address. In a test, 1,000 half-sent requests from one client (240 MB) did no harm, and 2,000 (471 MB) used up Caddy's memory. It restarts within about a second and no message is lost, but open connections drop, and an attacker can do it again and again. Only a firewall rule or a service in front of the host can prevent that.
 - **DNS.** Whoever controls the DuckDNS login can point the name elsewhere and get a certificate for it. Clients would then send their bearer tokens there. E2EE still protects message content, and safety numbers detect substituted keys. Optionally, watch certificate transparency for your name, for example with crt.sh.
 - **Open egress destinations.** Outbound traffic is limited to ports 80 and 443, but not to specific destinations (recorded as an accepted risk in `network.tf`).
 - **The protocol is still educational.** See [ADR-003](adr/003-educational-protocol-not-production-signal.md).

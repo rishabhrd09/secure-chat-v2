@@ -46,10 +46,10 @@
 | Migrations; least-privilege database roles | Alembic baseline; one-shot migrate as owner; relay role with rows only | `tests/test_migrations.py` (SQLite and Postgres); rehearsal privilege gate | [014](adr/014-migrations-and-least-privilege-database-roles.md) |
 | Container isolation | Internal networks, read-only root, no capabilities, non-root, IMDS hop limit 1 | Rehearsal isolation gate; CI image job | [012](adr/012-single-host-aws-deployment.md) |
 | Secrets never pass through state, user-data or CI | Generated on the instance into SSM (KMS); Compose file secrets; rotation recreates the relay | Rehearsal gate: after a rotation and redeploy, the old token gets 403 and the new one passes | [012](adr/012-single-host-aws-deployment.md) |
-| No secrets in logs | Relay logs no headers or bodies; Caddy drops `X-Invite-Token` | Rehearsal leak gate (it found the Caddy leak) | [013](adr/013-invite-only-registration.md) |
-| Backups that restore | Nightly verified `pg_dump` to S3, plus one before every deploy | Rehearsal restore drill (every table's rows compared) | [014](adr/014-migrations-and-least-privilege-database-roles.md) |
-| Least-privilege cloud | VPC with 80/443 only, no SSH, scoped instance role, one KMS key, flow logs | `terraform validate`; Trivy IaC scan (two recorded acceptances) | [012](adr/012-single-host-aws-deployment.md) |
-| Supply chain | Hash-locked wheels, digest-pinned base images with Alpine's security fixes applied at build, SHA-pinned actions, scan-then-sign | CI and the release workflow (configured; first run when published); a release runs every CI check first; actionlint and zizmor in CI | — |
+| No secrets in logs | Relay logs no headers or bodies; Caddy drops `X-Invite-Token` and URL parameters | Rehearsal leak gate (it found the Caddy leak) | [013](adr/013-invite-only-registration.md) |
+| Backups that restore | Nightly verified `pg_dump` to S3, plus one before every deploy, which stops without it; an email when one fails | Rehearsal restore drill (every table's rows compared; a revoked token stays dead); `tests/test_deploy_scripts.py` | [014](adr/014-migrations-and-least-privilege-database-roles.md) |
+| Least-privilege cloud | VPC with 80/443 only, no SSH, scoped instance role, one KMS key, flow logs | `terraform test`; Trivy IaC scan (three recorded acceptances) | [012](adr/012-single-host-aws-deployment.md) |
+| Supply chain | Hash-locked wheels, digest-pinned base images with Alpine's security fixes applied at build, SHA-pinned actions, scan-then-sign | CI; the release workflow, which first runs at the first tag and runs every CI check itself; actionlint and zizmor in CI | — |
 
 ## Skills each phase shows
 

@@ -27,6 +27,15 @@
   - The Postgres health check could pass during first-time initialisation; it now checks over TCP.
   - A Docker restart (a security update) would have stopped and redeployed the stack. The unit no longer depends on `docker.service` that way, and a reboot starts the last deployed release instead of pulling in undeployed changes.
   - `gw_priority` needs Docker 28, but Amazon Linux 2023 ships Docker 25; it is gone.
+- Found by the full review of the **deployment** and fixed, each with a test or a rehearsal gate:
+  - **Restoring a backup brought revoked devices back**, stolen tokens included. The restore now revokes them again before the relay starts. (ADR-010)
+  - **A deploy could skip the backup before a migration without saying so**, when PostgreSQL was stopped or Docker returned an error. It now stops, unless the host has no database yet.
+  - **A request sent one byte at a time held its connection for ever**, and so did a client that never read the answer. Caddy ends both after 30 seconds, and silent connections after 10.
+  - The instance could read every SSM parameter in the AWS account, through an AWS-managed policy. An explicit deny leaves only its own.
+  - `relay_image` accepted shell commands, and root runs the file it ends up in. Only image names pass now.
+  - Caddy logged URL parameters, and a WebSocket ticket with them if a faulty client put it there.
+  - The budget alert would have fired every month. The default is US$30 now, twice the expected bill.
+  - Dumps were written to `/tmp`, which Amazon Linux 2023 keeps in memory. PostgreSQL and the migration had no memory limit. Unfinished uploads stayed in the bucket for ever.
 - Found by the final completeness pass and fixed, each with a test or a rehearsal gate:
   - **An unexpected error was answered from outside the edge middleware:** a 500 with no request ID and none of the no-store headers, logged without the ID. The middleware now answers with a generic JSON 500 and logs the error under the same request ID.
   - **A release did not wait for CI**, so an image could be built from a commit that fails its tests. The release workflow now runs every CI job on the tagged commit first.
@@ -55,6 +64,8 @@
 - CI lints the workflows with actionlint and zizmor (images pinned by digest).
 - `docs/DEPLOYMENT.md`, `docs/HANDS_ON_LAB.md`, ADRs 012–014, deployment sections in the threat model and claims.
 - ADR-015: device tokens last until the device is revoked, and why that is safe for now.
+- **Emails when the server stops, a backup fails or the stack does not start** (`alert_email`, which replaces `budget_alert_email`), and commands to test them.
+- `terraform test` checks the Terraform settings without an AWS account, and CI checks the systemd units.
 
 ### Changed
 - **Inbox pages are bounded by size:** a page stops at about 1 MiB of encoded content (`SECURE_CHAT_INBOX_PAGE_BYTES`) but always holds one message. Before, a full page of 100 maximum-size messages was about 17 MB in one response. Sizes are read first, so messages that do not fit are never loaded.
