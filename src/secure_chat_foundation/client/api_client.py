@@ -111,6 +111,9 @@ class RelayClient:
             self._send("GET", "/v1/messages/inbox", params={"cursor": cursor, "limit": limit})
         )
 
+    def websocket_ticket(self) -> str:
+        return str(_answer(self._send("POST", "/v1/ws-ticket"))["ticket"])
+
     def ack(
         self,
         server_message_id: int,

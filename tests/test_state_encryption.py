@@ -288,6 +288,7 @@ def test_cli_takes_the_passphrase_from_the_environment(tmp_path, monkeypatch, ca
         ["send", "bob-device", "hello"],
         ["send", "bob-device", "--new-session"],
         ["sync"],
+        ["listen"],
         ["quarantine"],
         ["revoke", "--yes"],
         ["status"],

@@ -28,6 +28,7 @@ import socket
 import ssl
 import sys
 import tempfile
+import threading
 import time
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
@@ -41,6 +42,7 @@ from websockets.sync.client import ClientConnection, connect
 from websockets.typing import Origin
 
 from secure_chat_foundation.client import cli
+from secure_chat_foundation.client.listen import listen
 from secure_chat_foundation.client.store import KdfParams, LocalState, StateFile
 from secure_chat_foundation.crypto.identity import IdentityKeyPair
 from secure_chat_foundation.crypto.session import SessionState
@@ -370,6 +372,7 @@ def check_messaging(checks: Checks, relay: Relay, devices: Devices) -> None:
     hinted_id = check_live_delivery(checks, relay, devices, text)
     posted_id = check_sending_rules(checks, relay, devices)
     check_inbox_and_acks(checks, relay, devices, text=text, ids=(hinted_id, posted_id))
+    check_listen(checks, relay, devices, text=f"live {devices.suffix}")
 
 
 def check_live_delivery(checks: Checks, relay: Relay, devices: Devices, text: str) -> Any:
@@ -525,6 +528,29 @@ def check_inbox_and_acks(
         "inbox empty after acknowledgements",
         http.get(inbox_url, headers=bob_auth).json().get("messages") == [],
     )
+
+
+def check_listen(checks: Checks, relay: Relay, devices: Devices, *, text: str) -> None:
+    """The client's ``listen`` gets a message that is sent while it waits."""
+    alice, bob = devices.alice, devices.bob
+    received: list[list[str]] = []
+
+    def sync() -> None:
+        with quiet():
+            report = cli.sync_messages(bob, devices.bob_store, http=relay.http)
+            received.append([shown for _sender, shown in report.delivered])
+            if len(received) == 1:
+                cli.send_message(
+                    alice, devices.alice_store, bob.identity.device_id, text, http=relay.http
+                )
+            else:
+                sys.exit()  # ends the thread, and with it the endless loop
+
+    client = cli.relay_for(bob, http=relay.http)
+    listener = threading.Thread(target=listen, args=(client, sync), daemon=True)
+    listener.start()
+    listener.join(timeout=15)
+    checks.check("a message shows up while the client listens", received == [[], [text]])
 
 
 def check_websocket_rules(checks: Checks, relay: Relay, devices: Devices) -> None:
