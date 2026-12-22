@@ -30,7 +30,7 @@ flowchart LR
 
 ## 2. The life of one message
 
-Alice saves the envelope before sending ([ADR-004](adr/004-persist-outbox-before-network-send.md)). Bob saves state only after the message verifies ([ADR-005](adr/005-commit-receive-state-after-aead.md)). Bob's acknowledgement makes the relay delete the ciphertext ([ADR-006](adr/006-purge-ciphertext-after-delivery.md)).
+Alice saves the envelope before sending ([ADR-004](adr/004-persist-outbox-before-network-send.md)). Bob shows a message and saves state only after it verifies ([ADR-005](adr/005-commit-receive-state-after-aead.md)). Bob's acknowledgement makes the relay delete the ciphertext ([ADR-006](adr/006-purge-ciphertext-after-delivery.md)).
 
 ```mermaid
 sequenceDiagram
@@ -47,7 +47,7 @@ sequenceDiagram
   R-->>B: WebSocket hint (message_available)
   B->>R: GET /v1/messages/inbox, every page
   R-->>B: Opaque envelopes
-  B->>B: Verify, then decrypt, then save state
+  B->>B: Verify and decrypt, show, then save state
   B->>R: POST /v1/messages/ID/ack (delivered)
   R->>D: Purge the ciphertext and keep a content-free tombstone
 ```
@@ -88,8 +88,8 @@ flowchart TD
   sender -- key changed --> hold["Hold<br/>until the safety number is verified"]
   sender -- revoked --> quarantine
   sender -- pinned --> decrypt{{"Session and decrypt"}}
-  decrypt -- "unknown session, bad init,<br/>bad tag, replay, skip limit" --> quarantine
-  decrypt -- verified --> deliver["Save state, show,<br/>ack as delivered"]
+  decrypt -- "unknown session, bad init, over 50 sessions,<br/>bad tag, replay, skip limit" --> quarantine
+  decrypt -- verified --> deliver["Show, save state,<br/>ack as delivered"]
 ```
 
 ## 5. WebSocket sign-in
@@ -161,8 +161,9 @@ Arrows point from a module to what it imports. Boxes with several names group mo
 flowchart TB
   subgraph client_pkg["client/"]
     direction TB
-    cli["cli.py"] --> api_client["api_client.py"]
-    cli --> store["store.py"]
+    cli["cli.py"] --> listen["listen.py"]
+    cli & listen --> api_client["api_client.py"] & store["store.py"]
+    cli & listen & api_client --> terminal["terminal.py"]
   end
   subgraph api_pkg["api/"]
     direction TB
@@ -272,8 +273,8 @@ flowchart TB
 |---|---|
 | Language | Python 3.12 (3.11 minimum) |
 | Relay service | FastAPI, Uvicorn, Pydantic v2, SQLAlchemy 2, Alembic; PostgreSQL 17 in production, SQLite in development |
-| Client | argparse CLI, httpx, getpass |
-| Cryptography | pyca/cryptography 50 (X25519, Ed25519, HKDF-SHA256, HMAC-SHA256, AES-256-GCM), argon2-cffi (Argon2id) |
+| Client | argparse CLI, httpx, websockets, getpass |
+| Cryptography | pyca/cryptography (X25519, Ed25519, HKDF-SHA256, HMAC-SHA256, AES-256-GCM), argon2-cffi (Argon2id) |
 | TLS lab | Python `ssl`, OpenSSL PKI script, TLS 1.3, mutual TLS |
 | Testing | pytest with coverage, FastAPI TestClient driving the real CLI code, the suite on PostgreSQL, a remote smoke test, a production-stack rehearsal |
 | Security tooling | ruff, mypy, bandit, pip-audit, CodeQL, Trivy (image and IaC), ShellCheck, actionlint, zizmor |
@@ -286,11 +287,11 @@ flowchart TB
 | Area | Topics | Code | Tests |
 |---|---|---|---|
 | Cryptography | X25519, Ed25519, HKDF key separation, HMAC ratchet, AES-256-GCM with AAD, replay and skipped keys, commit-after-verify, safety numbers | `crypto/` | `test_crypto.py` |
-| Key storage | Argon2id, authenticated file header, bounded KDF parameters, v1 migration | `client/store.py` | `test_state_encryption.py` |
+| Key storage | Argon2id, authenticated file header, bounded KDF parameters, atomic writes, file locking | `client/store.py` | `test_state_encryption.py` |
 | Network security | TLS 1.3, mutual TLS, private PKI and SAN checks, STARTTLS downgrade and strict abort, TCP framing | `tls_lab/` | `test_tls_lab.py`, `test_framing.py` |
-| WebSocket security | Origin allowlist, single-use tickets, first-frame auth, auth timeout | `api/routers/notifications.py`, `api/tickets.py` | `test_websocket.py` |
+| WebSocket security | Origin allowlist, single-use tickets, first-frame auth, auth timeout, hints without content | `api/routers/notifications.py`, `api/tickets.py`, `client/listen.py` | `test_websocket.py`, `test_listen.py` |
 | API security | Object-level authorization, sender binding, strict validation, size and rate limits, idempotency | `api/routers/`, `api/delivery.py`, `api/schemas.py` | `test_api.py` |
-| Abuse resistance | Poison-message quarantine, held key changes, AEAD-bound de-duplication | `client/cli.py` | `test_poison_messages.py` |
+| Abuse resistance | Poison-message quarantine, held key changes, AEAD-bound de-duplication, escaped terminal output | `client/cli.py`, `client/terminal.py` | `test_poison_messages.py`, `test_terminal.py` |
 | Data protection | Purge on delivery, TTLs, tombstones, content-free records | `api/retention.py` | `test_retention.py` |
 | Device lifecycle | Self and operator revocation, 410 semantics, reserved IDs | `api/revocation.py` | `test_revocation.py` |
 | Secure engineering | STRIDE, compromise table, ADRs, tests that fail on v1, CI gates | `docs/`, `.github/workflows/ci.yml` | the whole suite |

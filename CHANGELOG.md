@@ -42,21 +42,37 @@
   - **A rehearsal that failed while starting the stack exited without saying why**, because the error output was discarded. It now prints Compose's own error.
   - **GitHub's Dependabot alerts flagged `setuptools` 84.0.0 in the build lock file** (GHSA-xmj3-9gf7-h52w, low: a Windows path escape). The image builds on Linux and does not ship setuptools, but CI audited only the runtime lock file, so it would not have noticed. The build lock now pins 84.2.1, and CI and `make audit` check both files.
   - **Dependabot's Python pull request failed the lock-file check over one comment line.** Dependabot edits the lock files in place and cannot update the `# via` comments, so the check now ignores comment lines; every package line and hash must still match exactly.
+- Found by the full review of the **client** and fixed, each with a regression test:
+  - **A message could control the reader's terminal and fake lines from other people.** Control and invisible characters are now shown as escapes, and only the sender's name stands at the left margin. Text from the relay goes through the same filter.
+  - **Two commands at once lost messages**, because each wrote back the whole state file. A command now locks it until it is done.
+  - **Accepting a changed key never showed the new safety number.** The warning now shows it and says what a change can mean. Only `fingerprint --accept-key-change` accepts new keys; `send` no longer does. First contact shows the number too.
+  - **A conversation could not recover** after the message that started it, or more than 50 in a row, had expired. `send --new-session` starts again, and `sync` tells the reader what to ask for.
+  - **A full inbox stopped `sync` at the relay's rate limit**, so a flood from one person delayed everyone else. The client now waits as long as the relay asks.
+  - **Stored keys and sessions grew without a limit.** A session keeps the newest 50 keys for skipped messages, and one peer can open 50 sessions. (ADR-007)
+  - **A lost connection ended in a traceback**, and a message that was kept for later was neither mentioned nor sent by `sync`.
+  - **`init` failed on Windows with Python 3.11 and 3.12**, which lack `os.fchmod`. CI now runs the client on Windows.
+  - **A message the terminal could not display was lost.** Messages are shown first, then saved, then acknowledged.
+  - The client accepted another device's keys for the name it had asked for. `repr` of the state showed the bearer token and the chain keys. Missing messages went unnoticed. A passphrase with accents could fail on another keyboard. A lost registration reply was not explained.
 
 ### Added
+- `secure-chat-client listen` shows messages as they arrive, or within 30 seconds where a network blocks WebSockets. `send` asks for the message when none is given, which keeps it out of the shell history and the process list.
 - **Production mode** (`SECURE_CHAT_ENV=production`) refuses to start with SQLite, non-HTTPS or loopback origins, no invite token, or `*` as a trusted proxy.
 - **Invite-only registration** (`SECURE_CHAT_INVITE_TOKEN`, `X-Invite-Token`), checked before the body is read, with its own rate limit and an audit event for every refused invite. (ADR-013)
 - **Alembic migrations** with a v2 baseline and `secure-chat-admin migrate`. A database created before migrations existed is refused rather than stamped, because its constraint names differ. Production migrates as a separate step under an owner role, and the relay uses a role without DDL. (ADR-014)
 - `/readyz`, JSON logs with request IDs, audit events mirrored to the log, no-store and nosniff headers, a request-body limit, and an hourly in-process retention purge.
 - Secrets can be read from files (`*_FILE`); `repr(Settings)` hides them.
 - The deployment: a hardened Alpine image built from hash-pinned wheels; a Compose stack (Caddy with TLS 1.3 and hybrid post-quantum key exchange, the relay, PostgreSQL 17) with internal networks and read-only containers; host scripts for deploy, secrets, backup, restore and operator commands; systemd units; Terraform for AWS. (ADR-012)
-- `scripts/smoke_test.py` (61 end-to-end checks against a live relay: every endpoint, with its main error responses) and `deploy/rehearse.sh` (the production stack locally, with isolation, restore and leak gates).
+- `scripts/smoke_test.py` (end-to-end checks against a live relay: every endpoint, with its main error responses) and `deploy/rehearse.sh` (the production stack locally, with isolation, restore and leak gates).
 - CI: the tests on PostgreSQL, coverage, image and IaC scans, the rehearsal, Terraform and ShellCheck. A secret scan of every commit (gitleaks), which fails unless it read every commit git lists for it (none are read when git refuses the checkout). A complexity limit (mccabe, 10). A release workflow that scans, then signs, with SBOM and provenance. CodeQL. Dependabot with a cooldown. Every action is SHA-pinned.
 - CI lints the workflows with actionlint and zizmor (images pinned by digest).
 - `docs/DEPLOYMENT.md`, `docs/HANDS_ON_LAB.md`, ADRs 012–014, deployment sections in the threat model and claims.
 - ADR-015: device tokens last until the device is revoked, and why that is safe for now.
 
 ### Changed
+- **Installing the package installs only the client.** The relay's dependencies are the `server` extra, which replaces `postgres`; `.[dev]` includes it.
+- **Device names are lower case only**, so `Bob-Laptop` cannot pose as `bob-laptop`. A device with an upper-case name has to be created again.
+- `migrate-state` is gone: no released version ever wrote a plaintext state file. If you still have one from v1, convert it with an earlier commit first.
+- Existing encrypted state files still open. One exception: a passphrase with characters that Unicode can write in more than one way (NFKC) may no longer match; such a device has to be created again.
 - **Inbox pages are bounded by size:** a page stops at about 1 MiB of encoded content (`SECURE_CHAT_INBOX_PAGE_BYTES`) but always holds one message. Before, a full page of 100 maximum-size messages was about 17 MB in one response. Sizes are read first, so messages that do not fit are never loaded.
 - **The audit log is append-only** (migration 0002): a trigger refuses `UPDATE` and `DELETE` on `audit_events` for every role, and the rehearsal checks that the relay's role cannot rewrite it. Message and audit IDs are 64-bit on PostgreSQL, matching the API; they were 32-bit and would have run out at about 2.1 billion.
 - **The relay is split into routers** (`api/routers/`: health, devices, messages, notifications); `create_app` only assembles the app. The database session is a FastAPI dependency, opened only for routes that use it and closed in a worker thread, and the edge middleware is pure ASGI. A test shows a slow rollback on close does not stall other requests.

@@ -9,10 +9,11 @@ The state is now sealed with **AES-256-GCM** under a 256-bit key derived from a 
 - KDF parameters are range-checked before deriving, so a planted file cannot demand gigabytes of memory;
 - a fresh 96-bit nonce is used on every save, and the derived key is cached for the process so each save does not re-run Argon2.
 
-The passphrase comes from an interactive prompt or `SECURE_CHAT_PASSPHRASE` (for scripts and demos), with a minimum length of 12. A v1 file is refused with a pointer to `migrate-state`, which re-writes it encrypted using an atomic replace.
+The passphrase comes from an interactive prompt or `SECURE_CHAT_PASSPHRASE` (for scripts and demos), with a minimum length of 12. It is normalised (NFKC) first, so that the same accented letter opens the file from any keyboard. Plaintext files are refused.
+
+Every save writes a new file and moves it into place, so a crash leaves the old state or the new one, never half of one. A command rewrites the whole state, so it holds an operating-system lock (on a file beside the state, which is never replaced) until it is done. Without the lock, a `send` and a `sync` at the same time undid each other's changes.
 
 Limits:
 - The protection is only as strong as the passphrase, and an attacker with the file can guess offline at Argon2id cost.
 - Python cannot reliably wipe keys from memory.
-- Plaintext from v1 may survive in backups or snapshots.
 - A production client should keep identity keys in the OS keystore or a hardware-backed key store.
