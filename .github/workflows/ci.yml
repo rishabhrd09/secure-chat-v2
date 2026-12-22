@@ -112,15 +112,16 @@ jobs:
       - name: The image runs read-only, as non-root, with no capabilities
         run: |
           docker run --detach --name relay --read-only --tmpfs /tmp --cap-drop ALL \
-            --security-opt no-new-privileges -e SECURE_CHAT_DATABASE_URL=sqlite:////tmp/relay.db \
+            --security-opt no-new-privileges -e SECURE_CHAT_ENV=development \
+            -e SECURE_CHAT_DATABASE_URL=sqlite:////tmp/relay.db \
             -p 127.0.0.1:8000:8000 secure-chat-relay:ci
           for _ in $(seq 1 30); do curl -fsS http://127.0.0.1:8000/readyz && break; sleep 1; done
           test "$(docker exec relay id -u)" = 10001
           docker rm --force relay
-      - name: Production mode refuses unsafe settings
+      - name: Without settings the image refuses to start
         run: |
           status=0
-          docker run --rm -e SECURE_CHAT_ENV=production secure-chat-relay:ci || status=$?
+          docker run --rm secure-chat-relay:ci || status=$?
           test "$status" = 2
       - name: Vulnerabilities in the image (fail on fixable high or critical)
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
