@@ -33,13 +33,13 @@ R=https://localhost:8443
 
 Every test passes. Open one test per ADR, for example `tests/test_poison_messages.py` (ADR-007) and `tests/test_hardening.py` (ADR-013). Each test is written as an attack plus the expected refusal. That is the habit to copy: a security claim without a failing-then-passing test is an opinion.
 
-**A2. Watch one message end to end, in process.**
+**A2. Watch nine attacks fail.**
 
 ```bash
-.venv/bin/python scripts/demo_in_process.py
+.venv/bin/python scripts/demo.py --step
 ```
 
-The demo shows the safety number, the ciphertext the relay stores, Bob decrypting locally, and the relay keeping only a tombstone after the acknowledgement.
+It starts the real relay and runs the real client, one attack per screen. Before you press Enter, say what will stop the attack. The [demo walkthrough](DEMO_SCRIPT.md) has the answers, with the file and the test. In D7 you make one of the attacks work.
 
 **A3. Watch a message arrive.** Start a development relay in one terminal:
 
@@ -167,6 +167,7 @@ A control you have never seen fail is a control you cannot explain. Undo each ch
 | D4 | Remove `dependencies=[Depends(registration_allowed)]` from the register route in `api/routers/devices.py` | `.venv/bin/python -m pytest tests/test_hardening.py tests/test_client_transport.py` | The invite and registration rate-limit tests fail |
 | D5 | Remove `internal: true` from the `db` network in `deploy/compose.yaml` | `./deploy/rehearse.sh down && ./deploy/rehearse.sh` | The isolation gate: the relay can now reach the internet |
 | D6 | Change `write_idle` to `write` in `deploy/Caddyfile` | `./deploy/rehearse.sh` | The crash check: Caddy 2.11.9 logs a panic for each WebSocket that outlives the limit. Every check of the smoke test still passes |
+| D7 | Delete `or row.recipient_device_id != device.id` in `api/routers/messages.py` | `.venv/bin/python scripts/demo.py` | The demo stops at attack 4 with `THE ATTACK WORKED`: Mallory can now remove Bob's messages. `tests/test_api.py` fails too |
 
 ## Part E: say it in an interview
 

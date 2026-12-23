@@ -4,6 +4,21 @@ An end-to-end-encrypted messaging relay and client in Python, built and secured 
 
 > **Security claim:** this is a learning and portfolio implementation. It is not an audited messenger and not Signal-compatible. The session protocol is educational: no X3DH/PQXDH, no full Double Ratchet, and no forward secrecy for the responder yet. A production messenger should integrate a reviewed protocol library on the client. See [security claims and limitations](docs/SECURITY_CLAIMS_AND_LIMITATIONS.md).
 
+## See it in action
+
+![The demo in a terminal. Alice and Bob chat, then Mallory tries nine attacks. Each one ends with a green STOPPED.](docs/demo.gif)
+
+This is the real relay and the real client. Alice and Bob chat, Mallory tries nine attacks, and each one fails. Try it yourself: it needs no account and no key, only Python 3.11 or newer (`python3 --version`; the one that comes with macOS is older).
+
+```bash
+git clone https://github.com/rishabhrd09/secure-chat-v2 && cd secure-chat-v2
+python3 -m venv .venv && source .venv/bin/activate    # Windows: .venv\Scripts\activate
+python -m pip install -e ".[server]"
+python scripts/demo.py                                # --step shows one attack at a time
+```
+
+The demo checks itself: if an attack works, it says so and stops with an error. CI runs it on Linux and Windows for every change. What stops each attack, with the code and the test, is in the [ten-minute walkthrough](docs/DEMO_SCRIPT.md).
+
 ## Status
 
 **Phase 1 of the [v2 roadmap](docs/V2_ROADMAP.md) is built and rehearsed:** the relay is production-hardened and has a complete AWS deployment (Terraform, Caddy, PostgreSQL), a CI pipeline that rehearses that stack on every push to main and every pull request, and a runbook. The first live deploy needs only an AWS account and a DuckDNS name: follow [`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md).
@@ -55,7 +70,7 @@ python -m venv .venv
 source .venv/bin/activate           # Windows: .venv\Scripts\activate
 python -m pip install -e ".[dev]"
 pytest
-python scripts/demo_in_process.py   # self-contained Alice/Bob demo
+python scripts/demo.py              # Alice, Bob and nine attacks
 make test-postgres                  # the same suite on PostgreSQL 17 (Docker)
 ./deploy/rehearse.sh                # the production stack locally: TLS, smoke test, restore drill
 ```
@@ -257,7 +272,7 @@ src/secure_chat_foundation/
 └── wire.py           what both sides must agree on (invite header, loopback hosts, device names)
 
 tests/                attack and behaviour tests (in-process relay + real CLI code)
-scripts/              portfolio demo; end-to-end checks against a live relay
+scripts/              the demo with nine attacks; end-to-end checks against a live relay
 deploy/               Compose stack, Caddyfile, host scripts, systemd units,
 │                     local rehearsal (rehearse.sh)
 └── terraform/        AWS: VPC, EC2, IAM, KMS, S3, SSM, ECR

@@ -37,6 +37,8 @@ jobs:
       - run: ruff format --check .
       - run: mypy --strict src
       - run: pytest --cov --cov-report=term --junitxml=test-results.xml
+      - name: The demo runs, and all of its attacks fail
+        run: python scripts/demo.py
       - run: bandit -q -r src
       # dev.txt holds everything in runtime.txt, at the same versions. The tools and
       # the build backend are not shipped, but they run on every build.
@@ -96,6 +98,8 @@ jobs:
         env:
           SECURE_CHAT_PASSPHRASE: only used in this job
         run: ./scripts/two_clients.sh
+      - name: The demo runs, and all of its attacks fail
+        run: python scripts/demo.py
 
   image:
     name: Image build and scans
