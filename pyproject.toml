@@ -54,7 +54,7 @@ where = ["src"]
 "secure_chat_foundation.api.migrations" = ["script.py.mako"]
 
 [tool.pytest.ini_options]
-pythonpath = ["src"]
+pythonpath = ["src", "scripts"]
 testpaths = ["tests"]
 addopts = "-ra"
 filterwarnings = [
@@ -91,8 +91,8 @@ max-complexity = 10
 "tests/*" = ["S101", "S105", "S106", "S603", "S607"]
 
 [tool.ruff.lint.isort]
-# The tests' own helper modules: tests/ is on sys.path, not a package.
-known-local-folder = ["pki_helpers", "relay_helpers"]
+# Our own modules outside src/: tests/ and scripts/ are on sys.path, not packages.
+known-local-folder = ["ai_review", "ai_review_eval", "pki_helpers", "relay_helpers"]
 
 [tool.mypy]
 python_version = "3.11"

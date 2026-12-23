@@ -1,0 +1,53 @@
+diff --git a/src/secure_chat_foundation/client/cli.py b/src/secure_chat_foundation/client/cli.py
+index 4542f5f..6c48d9b 100644
+--- a/src/secure_chat_foundation/client/cli.py
++++ b/src/secure_chat_foundation/client/cli.py
+@@ -306,6 +306,48 @@ def register_interactively(
+         register(state, store, server_url, invite_token=prompted, http=http)
+ 
+ 
++def fetch_and_pin(
++    state: LocalState,
++    peer_device_id: str,
++    *,
++    accept_key_change: bool = False,
++    http: httpx.Client | None = None,
++) -> PublicBundle:
++    """The peer's keys: trusted and pinned when first seen, and never replaced silently."""
++    if peer_device_id in state.revoked_peers:
++        raise PeerRevoked(f"peer {peer_device_id} has been revoked; do not send to or trust it")
++    client = relay_for(state, http=http)
++    try:
++        fetched = client.get_bundle(peer_device_id)
++    except DeviceRevoked as exc:
++        _mark_peer_revoked(state, peer_device_id)
++        raise PeerRevoked(
++            f"peer {peer_device_id} has been revoked; do not send to or trust it"
++        ) from exc
++    fetched.verify_self_signature()
++    if fetched.device_id != peer_device_id:
++        # Valid keys, but someone else's: that device could read what we send.
++        raise ValueError(f"the relay sent the keys of another device than {peer_device_id}")
++    pinned = state.pinned_peers.get(peer_device_id)
++    if pinned is not None and pinned.as_dict() != fetched.as_dict():
++        if not accept_key_change:
++            raise PeerKeyChanged(
++                f"the keys of {peer_device_id} have changed. A relay never replaces the keys of "
++                "a registered device, so either it was set up again, or someone is trying to "
++                "read your messages. Compare this safety number with the owner, over a call:\n"
++                f"  {safety_number(state.identity.public_bundle(), fetched)}\n"
++                "Only if it matches, run: secure-chat-client fingerprint "
++                f"{peer_device_id} --accept-key-change"
++            )
++        # A key change invalidates old sessions with that peer.
++        for session_id, session in list(state.sessions.items()):
++            if session.peer_device_id == peer_device_id:
++                state.sessions.pop(session_id, None)
++        state.active_session_by_peer.pop(peer_device_id, None)
++    state.pinned_peers[peer_device_id] = fetched
++    return fetched
++
++
+ def _meet_or_fetch(
+     state: LocalState, peer_device_id: str, http: httpx.Client | None
+ ) -> PublicBundle:

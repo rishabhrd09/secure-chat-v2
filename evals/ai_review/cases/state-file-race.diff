@@ -1,0 +1,81 @@
+diff --git a/src/secure_chat_foundation/client/store.py b/src/secure_chat_foundation/client/store.py
+index eb02821..10ca40c 100644
+--- a/src/secure_chat_foundation/client/store.py
++++ b/src/secure_chat_foundation/client/store.py
+@@ -242,6 +242,76 @@ def derive_state_key(passphrase: str, salt: bytes, kdf: KdfParams) -> bytes:
+     )
+ 
+ 
++class StateFile:
++    """An encrypted state file.  The derived key is cached for the process."""
++
++    def __init__(self, path: Path, passphrase: str, *, kdf: KdfParams = DEFAULT_KDF) -> None:
++        self.path = Path(path)
++        self._passphrase = passphrase
++        self._kdf = kdf
++        self._salt: bytes | None = None
++        self._key: bytes | None = None
++
++    def create(self, device_id: str) -> LocalState:
++        if self.path.exists():
++            raise FileExistsError(f"state file already exists: {self.path}")
++        check_passphrase(self._passphrase)
++        state = LocalState(identity=IdentityKeyPair.generate(device_id))
++        self._new_key()
++        self.save(state)
++        return state
++
++    def load(self) -> LocalState:
++        document = _read_document(self.path)
++        if "format" not in document and "identity" in document:
++            raise StateFormatError(
++                f"{self.path} is an unencrypted v1 state file; encrypt it with: "
++                f"secure-chat-client --state {self.path} migrate-state"
++            )
++        header = _validated_header(document)
++        kdf = KdfParams.from_dict(header["kdf"])
++        salt = _decode(header["salt_b64"], "salt_b64", SALT_BYTES)
++        key = derive_state_key(self._passphrase, salt, kdf)
++        nonce = _decode(document.get("nonce_b64"), "nonce_b64", 12)
++        ciphertext = _decode(document.get("ciphertext_b64"), "ciphertext_b64", None)
++        try:
++            plaintext = AESGCM(key).decrypt(nonce, ciphertext, _aad(header))
++        except InvalidTag as exc:
++            raise StateLocked(
++                "cannot unlock the state file: wrong passphrase, or the file was modified"
++            ) from exc
++        state = LocalState.from_dict(json.loads(plaintext))
++        if state.identity.device_id != header["device_id"]:
++            raise StateFormatError("state file header does not match its contents")
++        self._kdf, self._salt, self._key = kdf, salt, key
++        return state
++
++    def save(self, state: LocalState) -> None:
++        if self._key is None or self._salt is None:
++            raise RuntimeError("create() or load() the state before saving it")
++        header = {
++            "format": STATE_FORMAT,
++            "version": STATE_VERSION,
++            "device_id": state.identity.device_id,
++            "cipher": STATE_CIPHER,
++            "kdf": self._kdf.to_dict(),
++            "salt_b64": b64encode(self._salt),
++        }
++        nonce = os.urandom(12)
++        plaintext = json.dumps(state.to_dict(), sort_keys=True).encode("utf-8")
++        ciphertext = AESGCM(self._key).encrypt(nonce, plaintext, _aad(header))
++        document = {
++            **header,
++            "nonce_b64": b64encode(nonce),
++            "ciphertext_b64": b64encode(ciphertext),
++        }
++        _atomic_write(self.path, json.dumps(document, indent=2, sort_keys=True) + "\n")
++
++    def _new_key(self) -> None:
++        self._salt = os.urandom(SALT_BYTES)
++        self._key = derive_state_key(self._passphrase, self._salt, self._kdf)
++
++
+ def migrate_plaintext_state(
+     path: Path, passphrase: str, *, kdf: KdfParams = DEFAULT_KDF
+ ) -> LocalState:

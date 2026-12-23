@@ -1,0 +1,25 @@
+diff --git a/src/secure_chat_foundation/api/dependencies.py b/src/secure_chat_foundation/api/dependencies.py
+index ccf5ac5..5eccef6 100644
+--- a/src/secure_chat_foundation/api/dependencies.py
++++ b/src/secure_chat_foundation/api/dependencies.py
+@@ -69,4 +69,20 @@ def get_db(request: Request) -> Iterator[Session]:
+ Db = Annotated[Session, Depends(get_db)]
+ 
+ 
++def current_device(
++    session: Db,
++    credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(_bearer)],
++) -> Device:
++    """The device whose bearer token authenticates this request."""
++    # HTTPBearer returns credentials only for the Bearer scheme.
++    device = device_for_token(session, credentials.credentials) if credentials else None
++    if device is None:
++        raise HTTPException(
++            status_code=status.HTTP_401_UNAUTHORIZED,
++            detail="missing bearer token" if credentials is None else "invalid bearer token",
++            headers={"WWW-Authenticate": "Bearer"},
++        )
++    return device
++
++
+ CurrentDevice = Annotated[Device, Depends(current_device)]

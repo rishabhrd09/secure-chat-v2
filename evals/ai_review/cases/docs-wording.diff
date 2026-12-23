@@ -1,0 +1,13 @@
+diff --git a/docs/adr/015-device-tokens-last-until-revoked.md b/docs/adr/015-device-tokens-last-until-revoked.md
+index 2358a63..132c9c1 100644
+--- a/docs/adr/015-device-tokens-last-until-revoked.md
++++ b/docs/adr/015-device-tokens-last-until-revoked.md
+@@ -2,7 +2,7 @@
+ 
+ **Status:** Accepted (v2, foundation)
+ 
+-A device receives one bearer token when it registers and sends it with every request. Tokens have no expiry date. A review asked whether they should.
++A device receives one bearer token when it registers and sends it with every request. Tokens have no expiry date. A review asked whether they should have one.
+ 
+ ## Decision
+ 

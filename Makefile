@@ -30,7 +30,7 @@ coverage: ## Run the tests with branch coverage
 lint: ## Run Ruff (lint and format check) and mypy
 	ruff check .
 	ruff format --check .
-	mypy --strict src
+	mypy --strict src scripts/ai_review.py scripts/ai_review_eval.py
 
 audit: ## Run source and dependency checks
 	bandit -q -r src

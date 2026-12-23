@@ -1,0 +1,128 @@
+diff --git a/.github/workflows/release.yml b/.github/workflows/release.yml
+index a66de51..9f5f8fc 100644
+--- a/.github/workflows/release.yml
++++ b/.github/workflows/release.yml
+@@ -24,117 +24,123 @@ concurrency:
+ jobs:
+   checks:
+     name: CI on the released commit
+     # A called workflow always comes from the caller's commit, never from files on
+     # the runner. zizmor prefers GitHub's newer "$/" form, which actionlint 1.7.12
+     # rejects; switch once actionlint accepts it.
+     uses: ./.github/workflows/ci.yml # zizmor: ignore[self-repository]
+     permissions:
+       contents: read
+ 
+   build:
+     name: Build and push
+     needs: checks
+     runs-on: ubuntu-24.04
+     timeout-minutes: 30
+     permissions:
+       contents: read # check out the code
+       packages: write # push to ghcr.io
+     outputs:
+       image: ${{ steps.name.outputs.image }}@${{ steps.build.outputs.digest }}
+     steps:
+       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+         with:
+           persist-credentials: false
+       - name: Image name (GHCR needs lowercase)
+         id: name
+         run: echo "image=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/secure-chat-relay" >> "$GITHUB_OUTPUT"
+       - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+         with:
+           registry: ghcr.io
+           username: ${{ github.actor }}
+           password: ${{ secrets.GITHUB_TOKEN }}
+       - id: meta
+         uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
+         with:
+           images: ${{ steps.name.outputs.image }}
+           tags: |
+             type=semver,pattern={{version}}
+             type=sha,format=long
+       - id: build
+         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+         with:
+           context: .
+           platforms: linux/amd64,linux/arm64
+           push: true
+           tags: ${{ steps.meta.outputs.tags }}
+           labels: ${{ steps.meta.outputs.labels }}
+           build-args: VERSION=${{ github.ref_name }}
+           # SLSA provenance and an SBOM, attached to the image as attestations.
+           provenance: mode=max
+           sbom: true
+ 
+   scan:
+     name: Scan (${{ matrix.platform }})
+     needs: build
+     runs-on: ubuntu-24.04
+     timeout-minutes: 10
+     permissions:
+       packages: read # pull from ghcr.io
+     strategy:
+       matrix:
+         # The server runs arm64, but Trivy looks at amd64 unless it is told otherwise.
+         platform: [linux/amd64, linux/arm64]
+     steps:
+       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+         with:
+           registry: ghcr.io
+           username: ${{ github.actor }}
+           password: ${{ secrets.GITHUB_TOKEN }}
+       - name: Scan the pushed image (fail on fixable high or critical)
+         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+         env:
+           TRIVY_PLATFORM: ${{ matrix.platform }}
+         with:
+           image-ref: ${{ needs.build.outputs.image }}
+           severity: CRITICAL,HIGH
+           ignore-unfixed: true
+           exit-code: "1"
+ 
+   sign:
+     name: Sign
+     needs: [build, scan]
+     runs-on: ubuntu-24.04
+     timeout-minutes: 5
+     permissions:
+       packages: write # store the signature next to the image
+       id-token: write # prove to Sigstore which workflow signs
+     env:
+       IMAGE: ${{ needs.build.outputs.image }}
+     steps:
+       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+         with:
+           registry: ghcr.io
+           username: ${{ github.actor }}
+           password: ${{ secrets.GITHUB_TOKEN }}
+       - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+       # The provenance and the SBOM are part of what this digest names, so the
+       # signature covers them too.
+       - name: Sign the digest
+         run: cosign sign --yes "$IMAGE"
+       - name: Summary
+         env:
+           WORKFLOW: ${{ github.workflow_ref }}
+         run: |
+           {
+             echo "### Relay image"
+             echo
+             echo "For deploy/terraform/terraform.tfvars:"
+             echo
+             echo '```hcl'
+             echo "relay_image = \"$IMAGE\""
+             echo '```'
+             echo
++            echo "Verify the signature before deploying:"
++            echo
++            echo '```bash'
++            echo "cosign verify $IMAGE \\"
++            echo "  --certificate-oidc-issuer https://token.actions.githubusercontent.com \\"
++            echo "  --certificate-identity-regexp '^https://github.com/${GITHUB_REPOSITORY}/'"
+             echo '```'
+           } >> "$GITHUB_STEP_SUMMARY"

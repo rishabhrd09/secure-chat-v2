@@ -1,0 +1,55 @@
+name: AI review
+
+# A language model reads each pull request and writes remarks into the job summary. It is
+# advice (docs/adr/016-advisory-ai-review.md): never make this a required check. Green means
+# that a review took place, whatever it says. Red means that there was none.
+
+on:
+  pull_request: # never pull_request_target, which would hand the key to a fork's code
+  workflow_dispatch:
+    inputs:
+      cases:
+        description: Measure the reviewer on these cases
+        type: choice
+        options: [development, all]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ai-review-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  review:
+    name: AI review (advice only, not for forks or Dependabot)
+    if: >-
+      github.event_name == 'pull_request' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.event.pull_request.user.login != 'dependabot[bot]'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2 # the merge commit and its parents: the change is their difference
+          persist-credentials: false
+      - run: python3 scripts/ai_review.py
+        env:
+          PYTHONPATH: src
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+
+  evaluate:
+    name: Measure the AI reviewer
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: python3 scripts/ai_review_eval.py --cases "$CASES"
+        env:
+          PYTHONPATH: src
+          CASES: ${{ inputs.cases }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}

@@ -1,0 +1,80 @@
+diff --git a/deploy/bin/secure-chat-deploy b/deploy/bin/secure-chat-deploy
+index f99c47a..68bf94b 100644
+--- a/deploy/bin/secure-chat-deploy
++++ b/deploy/bin/secure-chat-deploy
+@@ -49,25 +49,34 @@ sync_stack() {
+ # Caddy asks Let's Encrypt for a certificate as soon as it starts. Failed
+ # validations count against rate limits, so wait until the hostname points here.
+ wait_for_dns() {
+   local token public_ip resolved attempt
+   token=$(curl -fsS -X PUT http://169.254.169.254/latest/api/token \
+     -H "X-aws-ec2-metadata-token-ttl-seconds: 60")
+   public_ip=$(curl -fsS -H "X-aws-ec2-metadata-token: $token" \
+     http://169.254.169.254/latest/meta-data/public-ipv4)
+   for attempt in $(seq 1 180); do
+     resolved=$(getent ahostsv4 "$SECURE_CHAT_DOMAIN" | awk 'NR == 1 { print $1 }' || true)
+     if [ "$resolved" = "$public_ip" ]; then
+       return 0
+     fi
+     if [ "$attempt" = 1 ]; then
+       echo "waiting for $SECURE_CHAT_DOMAIN to resolve to $public_ip" \
+         "(it resolves to: ${resolved:-nothing}); set the IP in DuckDNS"
+     fi
+     sleep 15
+   done
+   echo "warning: $SECURE_CHAT_DOMAIN still does not resolve here; starting Caddy anyway" >&2
+ }
+ 
++load_release() {
++  set -a
++  # shellcheck source=/dev/null
++  . "$STACK_DIR/release.env"
++  set +a
++  # The relay reads its secrets at start: a changed hash makes `up` recreate it.
++  SECRETS_SHA256=$(cat "$SECRETS_DIR/invite_token" "$SECRETS_DIR/db_app_password" |
++    sha256sum | cut -d ' ' -f 1)
++  export SECRETS_SHA256
+ }
+ 
+ registry_login() {
+diff --git a/deploy/terraform/templates/release.env.tftpl b/deploy/terraform/templates/release.env.tftpl
+index 4178001..874f343 100644
+--- a/deploy/terraform/templates/release.env.tftpl
++++ b/deploy/terraform/templates/release.env.tftpl
+@@ -1,4 +1,5 @@
+ # Rendered by Terraform (deploy/terraform); the next deploy overwrites edits made on the host.
++RELAY_IMAGE=${relay_image}
+ SECURE_CHAT_DOMAIN=${domain}
+ SECRETS_DIR=/opt/secure-chat/secrets
+ BACKUP_URI=s3://${bucket}/backups
+diff --git a/deploy/terraform/variables.tf b/deploy/terraform/variables.tf
+index 6323421..29c5c22 100644
+--- a/deploy/terraform/variables.tf
++++ b/deploy/terraform/variables.tf
+@@ -18,13 +18,26 @@ variable "name" {
+ variable "domain" {
+   description = "Public hostname of the relay, for example yourname.duckdns.org."
+   type        = string
+ 
+   validation {
+     condition     = can(regex("^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\\.)+[a-z]{2,}$", var.domain))
+     error_message = "Use a lowercase DNS hostname such as yourname.duckdns.org."
+   }
+ }
+ 
++variable "relay_image" {
++  description = <<-EOT
++    Relay image pinned by digest (registry/repository@sha256:...). Leave empty on the
++    first apply: everything except the instance is created, so you can point DNS at
++    the Elastic IP and push the image first.
++  EOT
++  type        = string
++  default     = ""
++
++  validation {
++    condition     = var.relay_image == "" || can(regex("^[^@\\s]+@sha256:[0-9a-f]{64}$", var.relay_image))
++    error_message = "Pin the image by digest (…@sha256:<64 hex>), never by a mutable tag."
++  }
+ }
+ 
+ variable "instance_type" {

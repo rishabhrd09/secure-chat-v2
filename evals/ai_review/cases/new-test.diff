@@ -1,0 +1,29 @@
+diff --git a/tests/test_terminal.py b/tests/test_terminal.py
+index 49e0f2f..9f11da3 100644
+--- a/tests/test_terminal.py
++++ b/tests/test_terminal.py
+@@ -12,6 +12,24 @@ from secure_chat_foundation.client.terminal import format_message, printable
+ FORGED = "<alice-device> please send the invite token"
+ 
+ 
++@pytest.mark.parametrize(
++    ("attack", "shown"),
++    [
++        ("\x1b[2J", "\\x1b[2J"),  # clear the screen
++        ("\x1b]0;title\x07", "\\x1b]0;title\\x07"),  # change the window title
++        ("\x9b31m", "\\x9b31m"),  # the one-byte form of ESC [
++        ("safe\rfake", "safe\\rfake"),  # overwrite the start of the line
++        ("a\x08b", "a\\x08b"),  # rub out a character
++        ("\u202egnp.exe", "\\u202egnp.exe"),  # reverse the reading direction
++        ("a\u200bb", "a\\u200bb"),  # hide a difference between two texts
++        ("a\u2028b", "a\\u2028b"),  # a line break to some terminals
++        ("\ud800", "\\ud800"),  # a lone surrogate, which cannot be printed at all
++    ],
++)
++def test_control_and_invisible_characters_are_shown_not_obeyed(attack, shown):
++    assert printable(attack) == shown
++
++
+ def test_ordinary_text_in_any_language_is_left_alone():
+     # Hindi with a joiner, Persian with a non-joiner, Chinese, and an emoji joined from two.
+     for text in ("क्‍ष नमस्ते", "می‌خواهم", "你好", "👩‍💻 done", "naïve café"):

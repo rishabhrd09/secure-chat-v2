@@ -1,0 +1,130 @@
+diff --git a/src/secure_chat_foundation/api/audit.py b/src/secure_chat_foundation/api/audit.py
+index 8bf15d7..3c6b4c4 100644
+--- a/src/secure_chat_foundation/api/audit.py
++++ b/src/secure_chat_foundation/api/audit.py
+@@ -14,3 +14,32 @@ from .logs import REQUEST_ID
+ from .models import AuditEvent
+ 
+ AUDIT_LOGGER = logging.getLogger("secure_chat_foundation.audit")
++
++
++def record_audit(
++    session: Session,
++    *,
++    event_type: str,
++    outcome: str,
++    actor_device_id: str | None = None,
++    resource_id: str | None = None,
++) -> None:
++    """Add an audit row to the session; the caller commits it with the change it records."""
++    session.add(
++        AuditEvent(
++            actor_device_id=actor_device_id,
++            event_type=event_type,
++            outcome=outcome,
++            resource_id=resource_id,
++        )
++    )
++    AUDIT_LOGGER.info(
++        "audit",
++        extra={
++            "request_id": REQUEST_ID.get(),
++            "event": event_type,
++            "outcome": outcome,
++            "device_id": actor_device_id,
++            "resource_id": resource_id,
++        },
++    )
+diff --git a/src/secure_chat_foundation/api/delivery.py b/src/secure_chat_foundation/api/delivery.py
+index f4e239a..ca988e9 100644
+--- a/src/secure_chat_foundation/api/delivery.py
++++ b/src/secure_chat_foundation/api/delivery.py
+@@ -31,6 +31,88 @@ class Accepted:
+     recipient_device_id: str
+ 
+ 
++def accept_message(
++    session: Session,
++    payload: MessageCreateRequest,
++    sender: Device,
++    *,
++    max_ciphertext_bytes: int,
++) -> Accepted:
++    """Authorise, check and store an envelope. Idempotent per (sender, client_message_id)."""
++    if payload.sender_device_id != sender.id:
++        record_audit(
++            session,
++            event_type="message_send",
++            outcome="denied_sender_mismatch",
++            actor_device_id=sender.id,
++        )
++        session.commit()
++        raise HTTPException(status_code=403, detail="sender does not match authenticated device")
++    recipient = session.get(Device, payload.recipient_device_id)
++    if recipient is None:
++        raise HTTPException(status_code=404, detail="recipient device not found")
++    if recipient.revoked:
++        raise HTTPException(status_code=410, detail="recipient device has been revoked")
++    if recipient.id == sender.id:
++        raise HTTPException(status_code=422, detail="sender and recipient must be different")
++    if len(b64decode(payload.ciphertext_b64)) > max_ciphertext_bytes:
++        raise HTTPException(status_code=413, detail="ciphertext exceeds configured size limit")
++    envelope = payload.as_envelope()
++    if envelope.session_init is not None:
++        _check_session_init(envelope, envelope.session_init, sender)
++
++    digest = envelope_digest(payload)
++    existing = session.scalar(
++        select(EncryptedMessage).where(
++            EncryptedMessage.sender_device_id == sender.id,
++            EncryptedMessage.client_message_id == payload.client_message_id,
++        )
++    )
++    if existing is not None:
++        # Compare digests, not ciphertext: delivered rows no longer hold content.
++        if existing.envelope_sha256 is None or not hmac.compare_digest(
++            existing.envelope_sha256, digest
++        ):
++            raise HTTPException(
++                status_code=409,
++                detail="client_message_id was already used with different content",
++            )
++        return Accepted(existing.id, duplicate=True, recipient_device_id=recipient.id)
++
++    row = EncryptedMessage(
++        version=payload.version,
++        client_message_id=payload.client_message_id,
++        session_id=payload.session_id,
++        sender_device_id=payload.sender_device_id,
++        recipient_device_id=payload.recipient_device_id,
++        message_number=payload.message_number,
++        nonce_b64=payload.nonce_b64,
++        ciphertext_b64=payload.ciphertext_b64,
++        session_init_json=(
++            json.dumps(payload.session_init.model_dump(), sort_keys=True)
++            if payload.session_init is not None
++            else None
++        ),
++        envelope_sha256=digest,
++    )
++    session.add(row)
++    record_audit(
++        session,
++        event_type="message_queued",
++        outcome="success",
++        actor_device_id=sender.id,
++        resource_id=payload.client_message_id,
++    )
++    try:
++        session.commit()
++    except IntegrityError as exc:
++        session.rollback()
++        raise HTTPException(
++            status_code=409, detail="duplicate or conflicting ratchet message number"
++        ) from exc
++    return Accepted(row.id, duplicate=False, recipient_device_id=recipient.id)
++
++
+ def _check_session_init(envelope: EncryptedEnvelope, init: SessionInit, sender: Device) -> None:
+     """The session start must belong to this envelope and be signed by its sender."""
+     if envelope.message_number != 0:

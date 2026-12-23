@@ -1,0 +1,68 @@
+diff --git a/src/secure_chat_foundation/api/routers/notifications.py b/src/secure_chat_foundation/api/routers/notifications.py
+index 3554a49..cb4ea48 100644
+--- a/src/secure_chat_foundation/api/routers/notifications.py
++++ b/src/secure_chat_foundation/api/routers/notifications.py
+@@ -43,6 +43,63 @@ def websocket_ticket(request: Request, device: CurrentDevice) -> WebSocketTicket
+     )
+ 
+ 
++@router.websocket("/v1/ws")
++async def websocket_endpoint(websocket: WebSocket) -> None:
++    allowed_origins = settings_of(websocket).allowed_origins
++    if allowed_origins and websocket.headers.get("origin") not in allowed_origins:
++        await _refuse(websocket, "origin_denied", "origin not allowed")
++        return
++    if "ticket" in websocket.query_params:
++        # Tickets in URLs end up in proxy logs, access logs and browser history.
++        await _refuse(websocket, "ticket_in_url", "send the ticket in the first frame")
++        return
++    try:
++        check_rate(websocket, "ws-connect")
++    except RateLimited:
++        await _refuse(websocket, "rate_limited", "rate limit exceeded")
++        return
++    await websocket.accept()
++    device_id = await _authenticate_first_frame(websocket)
++    if device_id is None:
++        return
++    connections = connections_of(websocket)
++    if not await connections.register(device_id, websocket):
++        await _refuse(websocket, "too_many_sockets", "too many connections")
++        return
++    LOGGER.info(
++        "websocket connected",
++        extra={
++            "event": "websocket_auth",
++            "outcome": "success",
++            "device_id": device_id,
++            "client_ip": client_ip(websocket),
++        },
++    )
++    try:
++        await websocket.send_json({"type": "ready", "device_id": device_id})
++        while True:
++            check_rate(websocket, f"ws-frame:{device_id}")
++            try:
++                message = await websocket.receive_json()
++            except (ValueError, KeyError, TypeError):
++                # Not JSON, or a binary frame: the protocol uses neither.
++                await _refuse(
++                    websocket, "frame_malformed", "invalid frame", event="websocket_frame"
++                )
++                return
++            if message == {"type": "ping"}:
++                await websocket.send_json({"type": "pong"})
++            else:
++                await websocket.close(code=1008, reason="unsupported action")
++                return
++    except RateLimited:
++        await _refuse(websocket, "rate_limited", "rate limit exceeded")
++    except WebSocketDisconnect:
++        return
++    finally:
++        await connections.disconnect(device_id, websocket)
++
++
+ async def _authenticate_first_frame(websocket: WebSocket) -> str | None:
+     """Read {"type": "auth", "ticket": ...} within the timeout; close on anything else."""
+     try:
