@@ -78,6 +78,7 @@
   - The client accepted another device's keys for the name it had asked for. `repr` of the state showed the bearer token and the chain keys. Missing messages went unnoticed. A passphrase with accents could fail on another keyboard. A lost registration reply was not explained.
 
 ### Added
+- **An AI reviewer for pull requests** that can only advise: one read permission, no tools for the model, a fixed form for its answer, which is escaped, and no new dependency. An evaluation measures what it finds, misses and invents on 24 changes whose answer is known. (ADR-016)
 - `secure-chat-client listen` shows messages as they arrive, or within 30 seconds where a network blocks WebSockets. `send` asks for the message when none is given, which keeps it out of the shell history and the process list.
 - **Production mode** (`SECURE_CHAT_ENV=production`) refuses to start with SQLite, non-HTTPS or loopback origins, no invite token, or `*` as a trusted proxy.
 - **Invite-only registration** (`SECURE_CHAT_INVITE_TOKEN`, `X-Invite-Token`), checked before the body is read, with its own rate limit and an audit event for every refused invite. (ADR-013)

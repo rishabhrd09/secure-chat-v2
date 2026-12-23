@@ -113,6 +113,7 @@ The deployment ([DEPLOYMENT.md](DEPLOYMENT.md), ADRs [012](adr/012-single-host-a
 | AWS credentials of the operator | Full control of the deployment |
 | DuckDNS login | Control of the hostname, hence of certificates issued for it |
 | Image registry and CI | Ability to ship a malicious relay |
+| API key of the AI reviewer | Model requests at the project's expense, up to its monthly limit; no way into the repository or the relay |
 
 ### What happens if each part is compromised
 
@@ -126,6 +127,8 @@ The deployment ([DEPLOYMENT.md](DEPLOYMENT.md), ADRs [012](adr/012-single-host-a
 | The operator's AWS account | Everything, including the ability to replace the relay | MFA, no root use, a dedicated account, a budget alert | Out of band |
 | The DuckDNS login | Point the name elsewhere and get a valid certificate; clients then send bearer tokens there. E2EE still protects content, and safety numbers expose substituted keys | MFA on the login provider; certificate-transparency monitoring (recommended) | Out of band |
 | The image pipeline | A malicious relay can log metadata and serve substituted keys, but cannot decrypt messages | SHA-pinned actions, hash-locked dependencies and tools, a scan of both platforms before signing in a job that can neither push nor sign, keyless signatures with provenance and SBOM, deploy by digest | `ci.yml`, `release.yml` |
+| The text of a pull request (prompt injection) | The AI reviewer can be talked into bad advice: silence about a fault, or false remarks. It cannot approve, comment, push or read a secret | No tools and one read permission; the change is passed as data; the answer must fit a fixed shape and is escaped; never a required check ([ADR-016](adr/016-advisory-ai-review.md)) | `tests/test_ai_review.py`; three attacks in `evals/ai_review/` |
+| The model provider | It sees every reviewed change (public anyway) and could give false advice, or stop answering | Nothing else is sent; a person decides; without an answer the check says `NOT REVIEWED` | `tests/test_ai_review.py` |
 | A Caddy or relay log | Request metadata | Neither logs bodies, tokens or invite headers, in access or error logs; a gate fails the build if any secret appears in any log, after forcing a failed invited request | `rehearse.sh` leak gate |
 
 ### Residual risks accepted for now
@@ -134,4 +137,5 @@ The deployment ([DEPLOYMENT.md](DEPLOYMENT.md), ADRs [012](adr/012-single-host-a
 - **Many connections at once.** One client can use up Caddy's memory with 2,000 half-sent requests (471 MB, measured; 1,000 did no harm). Caddy restarts within about a second and nothing is lost, but open connections drop, and the attacker can repeat it. Slow requests are cut off after 30 seconds, but nothing limits connections per address.
 - **Open egress destinations.** Outbound traffic is limited to ports 80 and 443, but not to specific hosts (recorded in `network.tf`).
 - **Shared invite token.** There is no per-user enrollment until the identity phase.
+- **The AI reviewer is not a control.** It misses faults, and nothing may rely on it. Anybody who can push a branch can read its key ([ADR-016](adr/016-advisory-ai-review.md)).
 - **No central log retention yet, and nobody is told about an attack.** Emails cover a stopped server, a failed backup and the budget. Detection from logs is Phase 3.

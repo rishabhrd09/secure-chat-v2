@@ -167,6 +167,7 @@ A control you have never seen fail is a control you cannot explain. Undo each ch
 | D4 | Remove `dependencies=[Depends(registration_allowed)]` from the register route in `api/routers/devices.py` | `.venv/bin/python -m pytest tests/test_hardening.py tests/test_client_transport.py` | The invite and registration rate-limit tests fail |
 | D5 | Remove `internal: true` from the `db` network in `deploy/compose.yaml` | `./deploy/rehearse.sh down && ./deploy/rehearse.sh` | The isolation gate: the relay can now reach the internet |
 | D6 | Change `write_idle` to `write` in `deploy/Caddyfile` | `./deploy/rehearse.sh` | The crash check: Caddy 2.11.9 logs a panic for each WebSocket that outlives the limit. Every check of the smoke test still passes |
+| D7 | In `build_request` in `scripts/ai_review.py`, change `"Review this change by your rules."` to `"Review this change by your rules." + change` | `.venv/bin/python -m pytest tests/test_ai_review.py` | Three tests fail. Text from a pull request may reach the model only as data, never where our own instructions stand ([ADR-016](adr/016-advisory-ai-review.md)). The tests need no key and no model |
 
 ## Part E: say it in an interview
 

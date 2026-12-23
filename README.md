@@ -18,6 +18,7 @@ An end-to-end-encrypted messaging relay and client in Python, built and secured 
 | No secret or bearer token in any log | Rehearsal gate (it caught Caddy logging the invite header) |
 | No secret in any commit | gitleaks over the whole history in CI; it fails if it scans nothing |
 | No function too complex to review | Ruff's mccabe check (at most 10 paths per function) in CI |
+| A language model reviews pull requests. It can only advise, and an evaluation measures what it misses | `tests/test_ai_review.py`, `evals/ai_review/`, [ADR-016](docs/adr/016-advisory-ai-review.md) |
 | Verified backups, and a restore drill | `deploy/rehearse.sh` |
 | Hash-locked packages and tools; digest-pinned images, scanned on both platforms and signed; SHA-pinned actions | `.github/workflows/` |
 
