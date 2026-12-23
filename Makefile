@@ -43,8 +43,8 @@ lock: ## Re-pin the container's dependencies with hashes (needs uv)
 	printf 'setuptools>=77\n' | uv pip compile - --universal --python-version 3.12 --generate-hashes --no-header --quiet -o requirements/build.txt
 	uv pip compile pyproject.toml --all-extras -c requirements/runtime.txt --universal --python-version 3.12 --generate-hashes --no-header --quiet -o requirements/dev.txt
 
-demo: ## Run the complete in-process Alice/Bob demo
-	$(EXPORT) $(PY) scripts/demo_in_process.py
+demo: ## Alice and Bob chat, and nine attacks fail
+	$(PY) scripts/demo.py
 
 pki: ## Generate local TLS-lab certificates
 	bash tls_lab/pki/make_pki.sh
