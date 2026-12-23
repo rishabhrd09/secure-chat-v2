@@ -11,11 +11,15 @@ An end-to-end-encrypted messaging relay and client in Python, built and secured 
 This is the real relay and the real client. Alice and Bob chat, Mallory tries nine attacks, and each one fails. Try it yourself: it needs no account and no key, only Python 3.11 or newer (`python3 --version`; the one that comes with macOS is older).
 
 ```bash
-git clone https://github.com/rishabhrd09/secure-chat-v2 && cd secure-chat-v2
-python3 -m venv .venv && source .venv/bin/activate    # Windows: .venv\Scripts\activate
+git clone https://github.com/rishabhrd09/secure-chat-v2
+cd secure-chat-v2
+python3 -m venv .venv
+source .venv/bin/activate
 python -m pip install -e ".[server]"
-python scripts/demo.py                                # --step shows one attack at a time
+python scripts/demo.py
 ```
+
+With `--step` it shows one attack at a time. On Windows, the fourth line is `.venv\Scripts\activate`.
 
 The demo checks itself: if an attack works, it says so and stops with an error. CI runs it on Linux and Windows for every change. What stops each attack, with the code and the test, is in the [ten-minute walkthrough](docs/DEMO_SCRIPT.md).
 
